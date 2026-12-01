@@ -29,19 +29,19 @@ import (
 
 type lockedBuffer struct {
 	sync.Mutex
-	bytes.Buffer
+	buffer bytes.Buffer
 }
 
 func (b *lockedBuffer) Write(p []byte) (int, error) {
 	b.Lock()
 	defer b.Unlock()
-	return b.Buffer.Write(p)
+	return b.buffer.Write(p)
 }
 
 func (b *lockedBuffer) text() string {
 	b.Lock()
 	defer b.Unlock()
-	return b.String()
+	return b.buffer.String()
 }
 
 func freeAddress(t testing.TB) string {

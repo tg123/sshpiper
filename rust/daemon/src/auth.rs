@@ -179,6 +179,41 @@ async fn banner(downstream: &mut Ssh, message: &str) -> Result<()> {
     Ok(())
 }
 
+async fn plugin_banner(
+    downstream: &mut Ssh,
+    plugin: &Plugin,
+    meta: &ConnMeta,
+    config: &Config,
+) -> Result<()> {
+    if plugin.has("Banner") {
+        let message = plugin
+            .client()
+            .banner(BannerRequest {
+                meta: Some(meta.clone()),
+            })
+            .await?
+            .into_inner()
+            .message;
+        return banner(downstream, &message).await;
+    }
+    if let Some(path) = config
+        .banner_file
+        .as_deref()
+        .filter(|path| !path.is_empty())
+    {
+        match tokio::fs::read_to_string(path).await {
+            Ok(message) => return banner(downstream, &message).await,
+            Err(error) => {
+                tracing::warn!(bannerfile = path, %error, "cannot read banner file");
+            }
+        }
+    }
+    if let Some(text) = &config.banner_text {
+        banner(downstream, text).await?;
+    }
+    Ok(())
+}
+
 fn request(user: &str, method: &str) -> Vec<u8> {
     let mut packet = vec![50];
     string(&mut packet, user.as_bytes());
@@ -277,22 +312,8 @@ pub async fn authenticate(
                         .await?;
                 }
             }
-            if let Some(text) = &config.banner_text {
-                banner(&mut downstream, text).await?;
-            }
-            if let Some(path) = &config.banner_file {
-                banner(&mut downstream, &tokio::fs::read_to_string(path).await?).await?;
-            }
+            plugin_banner(&mut downstream, &plugins[index], &connection, config).await?;
             meta = Some(connection);
-            if plugins[index].has("Banner") {
-                let message = plugins[index]
-                    .client()
-                    .banner(BannerRequest { meta: meta.clone() })
-                    .await?
-                    .into_inner()
-                    .message;
-                banner(&mut downstream, &message).await?;
-            }
         }
         let meta = meta.as_mut().context("missing connection metadata")?;
         if meta.user_name != user {
@@ -446,17 +467,7 @@ pub async fn authenticate(
                 meta.metadata.extend(next.meta.clone());
                 index += 1;
                 cached_key = None;
-                if plugins[index].has("Banner") {
-                    let message = plugins[index]
-                        .client()
-                        .banner(BannerRequest {
-                            meta: Some(meta.clone()),
-                        })
-                        .await?
-                        .into_inner()
-                        .message;
-                    banner(&mut downstream, &message).await?;
-                }
+                plugin_banner(&mut downstream, &plugins[index], meta, config).await?;
                 failure(&mut downstream, &plugins[index], meta, true).await?;
             }
             Some(upstream::Auth::RetryCurrentPlugin(retry)) => {

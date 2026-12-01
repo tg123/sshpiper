@@ -278,3 +278,118 @@ type unsignedSigner struct{ ssh.Signer }
 func (unsignedSigner) Sign(_ io.Reader, _ []byte) (*ssh.Signature, error) {
 	return nil, fmt.Errorf("intentional unsigned-offer regression")
 }
+
+func TestRustDaemonChainedBannerFallback(t *testing.T) {
+	daemon := os.Getenv("SSHPIPERD_RUST_DAEMON")
+	if daemon == "" {
+		t.Fatal("SSHPIPERD_RUST_DAEMON must name a built binary")
+	}
+	_, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := ssh.NewSignerFromKey(private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostPEM, err := ssh.MarshalPrivateKey(private, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name        string
+		first       bool
+		second      bool
+		emptyPlugin bool
+		text        string
+		file        string
+		want        []string
+	}{
+		{name: "daemon-at-each-stage", text: "daemon", want: []string{"daemon", "daemon"}},
+		{name: "plugin-then-daemon", first: true, text: "daemon", want: []string{"first-plugin", "daemon"}},
+		{name: "daemon-then-plugin", second: true, text: "daemon", want: []string{"daemon", "second-plugin"}},
+		{name: "empty-plugin-overrides-daemon", first: true, emptyPlugin: true, text: "daemon", want: []string{"daemon"}},
+		{name: "plugins-override-file", first: true, second: true, text: "daemon", file: "present", want: []string{"first-plugin", "second-plugin"}},
+		{name: "file-overrides-text", text: "daemon", file: "present", want: []string{"file-banner", "file-banner"}},
+		{name: "empty-file-overrides-text", text: "daemon", file: "empty"},
+		{name: "missing-file-falls-back-to-text", text: "daemon", file: "missing", want: []string{"daemon", "daemon"}},
+		{name: "no-banners"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			firstConfig := libplugin.SshPiperPluginConfig{
+				PublicKeyCallback: func(_ libplugin.ConnMetadata, public []byte) (*libplugin.Upstream, error) {
+					if !bytes.Equal(public, key.PublicKey().Marshal()) {
+						return nil, fmt.Errorf("unexpected key")
+					}
+					return &libplugin.Upstream{Auth: &libplugin.Upstream_NextPlugin{
+						NextPlugin: &libplugin.UpstreamNextPluginAuth{Meta: map[string]string{"stage": "second"}},
+					}}, nil
+				},
+			}
+			var passwords atomic.Int32
+			secondConfig := libplugin.SshPiperPluginConfig{
+				PasswordCallback: func(meta libplugin.ConnMetadata, _ []byte) (*libplugin.Upstream, error) {
+					if meta.GetMeta("stage") != "second" {
+						return nil, fmt.Errorf("chain metadata missing")
+					}
+					passwords.Add(1)
+					return nil, fmt.Errorf("intentional rejection after banners")
+				},
+			}
+			if tc.first {
+				firstConfig.BannerCallback = func(libplugin.ConnMetadata) string {
+					if tc.emptyPlugin {
+						return ""
+					}
+					return "first-plugin"
+				}
+			}
+			if tc.second {
+				secondConfig.BannerCallback = func(libplugin.ConnMetadata) string { return "second-plugin" }
+			}
+			temp := t.TempDir()
+			keyPath := filepath.Join(temp, "host-key")
+			if err := os.WriteFile(keyPath, pem.EncodeToMemory(hostPEM), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			address := freeAddress(t)
+			_, port, _ := net.SplitHostPort(address)
+			args := []string{"--address", "127.0.0.1", "--port", port, "--server-key", keyPath}
+			if tc.text != "" {
+				args = append(args, "--banner-text", tc.text)
+			}
+			if tc.file != "" {
+				bannerPath := filepath.Join(temp, "banner")
+				if tc.file != "missing" {
+					message := "file-banner"
+					if tc.file == "empty" {
+						message = ""
+					}
+					if err := os.WriteFile(bannerPath, []byte(message), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				args = append(args, "--banner-file", bannerPath)
+			}
+			args = append(args, servePlugin(t, firstConfig)...)
+			args = append(args, "--")
+			args = append(args, servePlugin(t, secondConfig)...)
+			logs := startDaemon(t, exec.Command(daemon, args...), address)
+			var banners []string
+			client, err := ssh.Dial("tcp", address, &ssh.ClientConfig{
+				User: "user", Auth: []ssh.AuthMethod{ssh.PublicKeys(key), ssh.Password("password")},
+				HostKeyCallback: ssh.FixedHostKey(key.PublicKey()), Timeout: 10 * time.Second,
+				BannerCallback: func(message string) error { banners = append(banners, message); return nil },
+			})
+			if client != nil {
+				client.Close()
+			}
+			if err == nil || passwords.Load() != 1 {
+				t.Fatalf("expected rejection at second plugin: err=%v password calls=%d\n%s", err, passwords.Load(), logs.text())
+			}
+			if !slices.Equal(banners, tc.want) {
+				t.Fatalf("banners=%q, want %q", banners, tc.want)
+			}
+		})
+	}
+}

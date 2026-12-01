@@ -1,8 +1,6 @@
 package main
 
 import (
-	"fmt"
-	"path"
 	"strings"
 
 	"github.com/pquerna/otp/totp"
@@ -21,11 +19,6 @@ func main() {
 				Usage:   "path to root working directory",
 				Value:   "/var/sshpiper",
 				EnvVars: []string{"SSHPIPERD_WORKINGDIR_ROOT"},
-			},
-			&cli.BoolFlag{
-				Name:    "allow-baduser-name",
-				Usage:   "allow bad username",
-				EnvVars: []string{"SSHPIPERD_WORKINGDIR_ALLOWBADUSERNAME"},
 			},
 			&cli.BoolFlag{
 				Name:    "no-check-perm",
@@ -55,12 +48,11 @@ func main() {
 		},
 		CreateConfig: func(c *cli.Context) (*libplugin.SshPiperPluginConfig, error) {
 			fac := workdingdirFactory{
-				root:             c.String("root"),
-				allowBadUsername: c.Bool("allow-baduser-name"),
-				noPasswordAuth:   c.Bool("no-password-auth"),
-				noCheckPerm:      c.Bool("no-check-perm"),
-				strictHostKey:    c.Bool("strict-hostkey"),
-				recursiveSearch:  c.Bool("recursive-search"),
+				root:            c.String("root"),
+				noPasswordAuth:  c.Bool("no-password-auth"),
+				noCheckPerm:     c.Bool("no-check-perm"),
+				strictHostKey:   c.Bool("strict-hostkey"),
+				recursiveSearch: c.Bool("recursive-search"),
 			}
 
 			checktotp := c.Bool("check-totp")
@@ -84,16 +76,13 @@ func main() {
 			}
 
 			config.KeyboardInteractiveCallback = func(conn libplugin.ConnMetadata, client libplugin.KeyboardInteractiveChallenge) (*libplugin.Upstream, error) {
-				user := conn.User()
-
-				if !fac.allowBadUsername {
-					if !isUsernameSecure(user) {
-						return nil, fmt.Errorf("bad username: %s", user)
-					}
+				userdir, err := fac.userDir(conn.User())
+				if err != nil {
+					return nil, err
 				}
 
 				w := &workingdir{
-					Path:        path.Join(fac.root, conn.User()),
+					Path:        userdir,
 					NoCheckPerm: fac.noCheckPerm,
 				}
 

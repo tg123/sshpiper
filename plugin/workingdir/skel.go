@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"path"
 	"path/filepath"
 
 	"github.com/tg123/sshpiper/libplugin"
@@ -12,12 +11,11 @@ import (
 )
 
 type workdingdirFactory struct {
-	root             string
-	allowBadUsername bool
-	noPasswordAuth   bool
-	noCheckPerm      bool
-	strictHostKey    bool
-	recursiveSearch  bool
+	root            string
+	noPasswordAuth  bool
+	noCheckPerm     bool
+	strictHostKey   bool
+	recursiveSearch bool
 }
 
 type skelpipeWrapper struct {
@@ -25,6 +23,7 @@ type skelpipeWrapper struct {
 
 	host     string
 	username string
+	keyAuth  bool
 }
 
 type skelpipeFromWrapper struct {
@@ -56,7 +55,7 @@ func (s *skelpipeWrapper) From() []skel.SkelPipeFrom {
 		skelpipeWrapper: *s,
 	}
 
-	if s.dir.Exists(userAuthorizedKeysFile) && s.dir.Exists(userKeyFile) {
+	if s.keyAuth {
 		return []skel.SkelPipeFrom{&skelpipePublicKeyWrapper{
 			skelpipeFromWrapper: w,
 		}}
@@ -83,7 +82,7 @@ func (s *skelpipeToWrapper) KnownHosts(conn libplugin.ConnMetadata) ([]byte, err
 }
 
 func (s *skelpipeFromWrapper) MatchConn(conn libplugin.ConnMetadata) (skel.SkelPipeTo, error) {
-	if s.dir.Exists(userKeyFile) {
+	if s.keyAuth {
 		return &skelpipeToPrivateKeyWrapper{
 			skelpipeToWrapper: skelpipeToWrapper(*s),
 		}, nil
@@ -95,7 +94,7 @@ func (s *skelpipeFromWrapper) MatchConn(conn libplugin.ConnMetadata) (skel.SkelP
 }
 
 func (s *skelpipePasswordWrapper) TestPassword(conn libplugin.ConnMetadata, password []byte) (bool, error) {
-	return true, nil // TODO support later
+	return true, nil // The upstream verifies the forwarded password.
 }
 
 func (s *skelpipePublicKeyWrapper) AuthorizedKeys(conn libplugin.ConnMetadata) ([]byte, error) {
@@ -119,18 +118,20 @@ func (s *skelpipeToPasswordWrapper) OverridePassword(conn libplugin.ConnMetadata
 	return nil, nil
 }
 
-func (wf *workdingdirFactory) listPipe(conn libplugin.ConnMetadata) ([]skel.SkelPipe, error) {
-	user := conn.User()
+func (wf *workdingdirFactory) userDir(user string) (string, error) {
+	if !isUsernameSecure(user) {
+		return "", fmt.Errorf("bad username: %q", user)
+	}
+	return filepath.Join(wf.root, user), nil
+}
 
-	if !wf.allowBadUsername {
-		if !isUsernameSecure(user) {
-			return nil, fmt.Errorf("bad username: %s", user)
-		}
+func (wf *workdingdirFactory) listPipe(conn libplugin.ConnMetadata) ([]skel.SkelPipe, error) {
+	userdir, err := wf.userDir(conn.User())
+	if err != nil {
+		return nil, err
 	}
 
 	var pipes []skel.SkelPipe
-	userdir := path.Join(wf.root, conn.User())
-
 	_ = filepath.Walk(userdir, func(path string, info os.FileInfo, err error) (stop error) {
 		slog.Info("search upstreams in path", "path", path)
 		if err != nil {
@@ -164,10 +165,17 @@ func (wf *workdingdirFactory) listPipe(conn libplugin.ConnMetadata) ([]skel.Skel
 			return
 		}
 
+		keyAuth, err := w.usesKeyAuth()
+		if err != nil {
+			slog.Info("ignore upstream folder", "path", w.Path, "reason", err)
+			return
+		}
+
 		pipes = append(pipes, &skelpipeWrapper{
 			dir:      w,
 			host:     host,
 			username: user,
+			keyAuth:  keyAuth,
 		})
 
 		return

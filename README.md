@@ -58,6 +58,11 @@ There is no Go daemon, Go runtime linked into the daemon, or SSH-library fork.
 Go remains the implementation language of the existing plugins, SDK, admin CLI,
 and webadmin.
 
+At each authentication stage, a plugin's banner callback takes precedence over
+the daemon banner, even when it returns an empty message. Without a callback,
+`--banner-file` takes precedence over `--banner-text`; an unreadable banner file
+logs a warning and falls back to the text banner.
+
 The Docker image runs the daemon under Tini as PID 1 to reap orphaned plugin
 descendants, forward signals, and preserve the daemon's exit status. Tini does not
 wait for the daemon's direct plugin children; those remain managed by Tokio.

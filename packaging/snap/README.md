@@ -44,7 +44,6 @@ sudo snap restart sshpiperd
 ### workingdir plugin
 
  * `workingdir.root path` to root working directory
- * `workingdir.allow-baduser-name` allow bad username
  * `workingdir.no-check-perm` disable 0400 checking
  * `workingdir.strict-hostkey` upstream host public key must be in known_hosts file, otherwise drop the connection
  * `workingdir.no-password-auth` disable password authentication and only use public key authentication
