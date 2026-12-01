@@ -185,3 +185,26 @@ func TestWorkingdirFactoryListPipe(t *testing.T) {
 		t.Fatal("expected Strict flag to propagate to wrapper")
 	}
 }
+
+func TestWorkingdirFactoryListPipeRejectsBadUsername(t *testing.T) {
+	root := t.TempDir()
+	for _, tc := range []struct {
+		name            string
+		noCheckPerm     bool
+		recursiveSearch bool
+	}{
+		{name: "default"},
+		{name: "noCheckPerm", noCheckPerm: true},
+		{name: "recursiveSearch", recursiveSearch: true},
+		{name: "both", noCheckPerm: true, recursiveSearch: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fac := workingdirFactory{root: root, noCheckPerm: tc.noCheckPerm, recursiveSearch: tc.recursiveSearch}
+			for _, user := range []string{"../alice", "alice."} {
+				if _, err := fac.listPipe(fakeConn{user: user}); err == nil || !strings.HasPrefix(err.Error(), "bad username:") {
+					t.Errorf("listPipe(%q) error = %v, want bad username", user, err)
+				}
+			}
+		})
+	}
+}
