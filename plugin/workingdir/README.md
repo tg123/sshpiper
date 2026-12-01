@@ -43,6 +43,11 @@ existing commands; `SSHPIPERD_WORKINGDIR_ALLOWBADUSERNAME` no longer has any eff
 
 *These file MUST NOT be accessible to group or other. (chmod og-rwx filename)*
 
+Configure `authorized_keys` and `id_rsa` together for key authentication, or
+omit both to forward the downstream password to the upstream for verification.
+If only one file is configured, the plugin skips that route, including in
+recursive mode.
+
  * sshpiper_upstream
 
     * line starts with `#` are treated as comment
