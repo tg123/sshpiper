@@ -24,12 +24,6 @@ sshpiper reads `workingdir/github/sshpiper_upstream` and the connect to the upst
 sshpiperd workingdir --root /var/sshpiper
 ```
 
-Downstream usernames must be 1 to 32 characters. Start with a lowercase ASCII
-letter or `_`; after that, lowercase letters, digits, `_`, `-`, and internal dots
-are allowed (for example, `first.last`). Windows device names are not accepted
-on Windows. Validation cannot be disabled. Remove `--allow-baduser-name` from
-existing commands; `SSHPIPERD_WORKINGDIR_ALLOWBADUSERNAME` no longer has any effect.
-
 ### options (allow supported read from environments)
 
 ```
