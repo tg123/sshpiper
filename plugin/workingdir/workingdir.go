@@ -69,13 +69,26 @@ func (w *workingdir) Readfile(file string) ([]byte, error) {
 	return os.ReadFile(w.fullpath(file))
 }
 
-func (w *workingdir) Exists(file string) bool {
-	info, err := os.Stat(w.fullpath(file))
-	if os.IsNotExist(err) {
-		return false
+func (w *workingdir) usesKeyAuth() (bool, error) {
+	present := 0
+	for _, file := range []string{userAuthorizedKeysFile, userKeyFile} {
+		info, err := os.Lstat(w.fullpath(file))
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		if !info.Mode().IsRegular() && info.Mode()&os.ModeSymlink == 0 {
+			return false, fmt.Errorf("%s is not a key file", file)
+		}
+		present++
 	}
 
-	return !info.IsDir()
+	if present == 1 {
+		return false, fmt.Errorf("%s and %s must be configured together", userAuthorizedKeysFile, userKeyFile)
+	}
+	return present == 2, nil
 }
 
 // TODO refactor this

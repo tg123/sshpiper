@@ -25,6 +25,7 @@ type skelpipeWrapper struct {
 
 	host     string
 	username string
+	keyAuth  bool
 }
 
 type skelpipeFromWrapper struct {
@@ -56,7 +57,7 @@ func (s *skelpipeWrapper) From() []skel.SkelPipeFrom {
 		skelpipeWrapper: *s,
 	}
 
-	if s.dir.Exists(userAuthorizedKeysFile) && s.dir.Exists(userKeyFile) {
+	if s.keyAuth {
 		return []skel.SkelPipeFrom{&skelpipePublicKeyWrapper{
 			skelpipeFromWrapper: w,
 		}}
@@ -83,7 +84,7 @@ func (s *skelpipeToWrapper) KnownHosts(conn libplugin.ConnMetadata) ([]byte, err
 }
 
 func (s *skelpipeFromWrapper) MatchConn(conn libplugin.ConnMetadata) (skel.SkelPipeTo, error) {
-	if s.dir.Exists(userKeyFile) {
+	if s.keyAuth {
 		return &skelpipeToPrivateKeyWrapper{
 			skelpipeToWrapper: skelpipeToWrapper(*s),
 		}, nil
@@ -95,7 +96,7 @@ func (s *skelpipeFromWrapper) MatchConn(conn libplugin.ConnMetadata) (skel.SkelP
 }
 
 func (s *skelpipePasswordWrapper) TestPassword(conn libplugin.ConnMetadata, password []byte) (bool, error) {
-	return true, nil // TODO support later
+	return true, nil // The upstream verifies the forwarded password.
 }
 
 func (s *skelpipePublicKeyWrapper) AuthorizedKeys(conn libplugin.ConnMetadata) ([]byte, error) {
@@ -164,10 +165,17 @@ func (wf *workdingdirFactory) listPipe(conn libplugin.ConnMetadata) ([]skel.Skel
 			return
 		}
 
+		keyAuth, err := w.usesKeyAuth()
+		if err != nil {
+			slog.Info("ignore upstream folder", "path", w.Path, "reason", err)
+			return
+		}
+
 		pipes = append(pipes, &skelpipeWrapper{
 			dir:      w,
 			host:     host,
 			username: user,
+			keyAuth:  keyAuth,
 		})
 
 		return

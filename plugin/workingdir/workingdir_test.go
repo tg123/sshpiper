@@ -179,3 +179,55 @@ func TestWorkingdirFactoryListPipe(t *testing.T) {
 		t.Fatal("expected Strict flag to propagate to wrapper")
 	}
 }
+
+func TestWorkingdirSkipsIncompleteKeyPairs(t *testing.T) {
+	root := t.TempDir()
+	conn := fakeConn{user: "alice"}
+	userDir := filepath.Join(root, conn.User())
+	for _, file := range []string{userKeyFile, userAuthorizedKeysFile} {
+		dir := filepath.Join(userDir, file+"-only")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, userUpstreamFile), []byte("other.example\n"), 0o400); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, file), nil, 0o400); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(userDir, userUpstreamFile), []byte("password.example\n"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+
+	fac := workingdirFactory{root: root, recursiveSearch: true, noCheckPerm: true}
+	pipes, err := fac.listPipe(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pipes) != 1 {
+		t.Fatalf("want only the complete password route, got %d routes", len(pipes))
+	}
+	from := pipes[0].From()
+	if len(from) != 1 {
+		t.Fatalf("want one downstream method, got %d", len(from))
+	}
+	password, ok := from[0].(*skelpipePasswordWrapper)
+	if !ok {
+		t.Fatalf("expected password forwarding, got %T", from[0])
+	}
+
+	// A configuration update must not change the credential of an in-flight match.
+	for _, file := range []string{userAuthorizedKeysFile, userKeyFile} {
+		if err := os.WriteFile(filepath.Join(userDir, file), nil, 0o400); err != nil {
+			t.Fatal(err)
+		}
+	}
+	to, err := password.MatchConn(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := to.(*skelpipeToPasswordWrapper); !ok || to.Host(conn) != "password.example" {
+		t.Fatalf("expected the original password upstream, got %#v", to)
+	}
+}
