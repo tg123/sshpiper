@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -17,10 +18,7 @@ type workingdir struct {
 	Strict      bool
 }
 
-// Base username validation on Debians default: https://sources.debian.net/src/adduser/3.113%2Bnmu3/adduser.conf/#L85
-// -> NAME_REGEX="^[a-z][-a-z0-9_]*\$"
-// The length is limited to 32 characters. See man 8 useradd: https://linux.die.net/man/8/useradd
-var usernameRule *regexp.Regexp = regexp.MustCompile("^[a-z_][-a-z0-9_]{0,31}$")
+var usernameRule = regexp.MustCompile(`^[a-z_][-a-z0-9_.]{0,31}$`)
 
 const (
 	userAuthorizedKeysFile = "authorized_keys"
@@ -30,7 +28,8 @@ const (
 )
 
 func isUsernameSecure(user string) bool {
-	return usernameRule.MatchString(user)
+	// Windows strips trailing dots and reserves device names, even with an extension.
+	return usernameRule.MatchString(user) && !strings.HasSuffix(user, ".") && filepath.IsLocal(user)
 }
 
 func (w *workingdir) checkPerm(file string) error {

@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -26,6 +27,12 @@ func TestIsUsernameSecure(t *testing.T) {
 	}{
 		{name: "simple", user: "alice", want: true},
 		{name: "withDash", user: "a-user", want: true},
+		{name: "withDot", user: "first.last", want: true},
+		{name: "deviceName", user: "nul.txt", want: runtime.GOOS != "windows"},
+		{name: "trailingDot", user: "alice.", want: false},
+		{name: "parent", user: "..", want: false},
+		{name: "slash", user: "alice/bob", want: false},
+		{name: "backslash", user: `alice\bob`, want: false},
 		{name: "withUnderscore", user: "a_user", want: true},
 		{name: "leadingUnderscore", user: "_alice", want: true},
 		{name: "withNumber", user: "a1", want: true},
@@ -106,7 +113,7 @@ func TestWorkingdirPermissionChecks(t *testing.T) {
 
 func TestWorkingdirFactoryListPipe(t *testing.T) {
 	root := t.TempDir()
-	user := "alice"
+	user := "first.last"
 	userDir := filepath.Join(root, user)
 
 	if err := os.MkdirAll(userDir, 0o700); err != nil {
@@ -126,11 +133,10 @@ func TestWorkingdirFactoryListPipe(t *testing.T) {
 	}
 
 	fac := workingdirFactory{
-		root:             root,
-		allowBadUsername: true,
-		noCheckPerm:      false,
-		strictHostKey:    true,
-		recursiveSearch:  false,
+		root:            root,
+		noCheckPerm:     false,
+		strictHostKey:   true,
+		recursiveSearch: false,
 	}
 
 	pipes, err := fac.listPipe(fakeConn{user: user})
@@ -177,6 +183,29 @@ func TestWorkingdirFactoryListPipe(t *testing.T) {
 
 	if !private.dir.Strict {
 		t.Fatal("expected Strict flag to propagate to wrapper")
+	}
+}
+
+func TestWorkingdirFactoryListPipeRejectsBadUsername(t *testing.T) {
+	root := t.TempDir()
+	for _, tc := range []struct {
+		name            string
+		noCheckPerm     bool
+		recursiveSearch bool
+	}{
+		{name: "default"},
+		{name: "noCheckPerm", noCheckPerm: true},
+		{name: "recursiveSearch", recursiveSearch: true},
+		{name: "both", noCheckPerm: true, recursiveSearch: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fac := workingdirFactory{root: root, noCheckPerm: tc.noCheckPerm, recursiveSearch: tc.recursiveSearch}
+			for _, user := range []string{"../alice", "alice."} {
+				if _, err := fac.listPipe(fakeConn{user: user}); err == nil || !strings.HasPrefix(err.Error(), "bad username:") {
+					t.Errorf("listPipe(%q) error = %v, want bad username", user, err)
+				}
+			}
+		})
 	}
 }
 
