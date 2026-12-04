@@ -39,7 +39,7 @@ jobs:
             target: aarch64-apple-darwin
     runs-on: ${{ matrix.os }}
     env:
-      RUSTFLAGS: ${{ matrix.goos == 'windows' && '-C target-feature=+crt-static' || '' }}
+      RUSTFLAGS: ${{ matrix.goos != 'darwin' && '-C target-feature=+crt-static' || '' }}
       RUST_TARGET: ${{ matrix.target }}
       OUTPUT_PLATFORM: ${{ matrix.goos }}_${{ matrix.goarch }}
     steps:
@@ -49,7 +49,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y musl-tools
       - name: Set up Rust
         run: |
-          rustup toolchain install stable --profile minimal
+          rustup toolchain install stable --profile minimal --component llvm-tools-preview
           rustup default stable
           rustup target add ${{ matrix.target }}
       - name: Build and verify native daemon
@@ -71,16 +71,11 @@ jobs:
           $output = "native/$env:OUTPUT_PLATFORM"
           New-Item -ItemType Directory -Force $output | Out-Null
           Copy-Item $binary "$output/sshpiperd$suffix"
-      - name: Verify static Linux binary
-        if: matrix.goos == 'linux'
-        shell: bash
+      - name: Verify native daemon linkage
+        shell: pwsh
         run: |
-          file "native/${OUTPUT_PLATFORM}/sshpiperd"
-          headers=$(readelf -l "native/${OUTPUT_PLATFORM}/sshpiperd")
-          if grep -q INTERP <<< "$headers"; then
-            echo "Linux daemon must not require a dynamic loader"
-            exit 1
-          fi
+          $suffix = if ($IsWindows) { '.exe' } else { '' }
+          ./packaging/check-daemon-linkage.ps1 -Platform '${{ matrix.goos }}' -Binary "native/$env:OUTPUT_PLATFORM/sshpiperd$suffix"
       - uses: actions/upload-artifact@v4
         with:
           name: rust-daemon-${{ matrix.goos }}-${{ matrix.goarch }}

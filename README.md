@@ -45,7 +45,8 @@ cd sshpiper
 mkdir out
 go build -tags full -o out ./...
 cargo build --locked --release --manifest-path rust/Cargo.toml --bin sshpiperd
-# The daemon is rust/target/release/sshpiperd (.exe on Windows).
+cp rust/target/release/sshpiperd out/
+# On Windows, use this copy command instead: Copy-Item rust\target\release\sshpiperd.exe out\
 ```
 
 ### Rust daemon
@@ -170,8 +171,14 @@ draining.
 Callers of the transport must impose deadlines and complete user authentication
 before relaying connection packets.
 
-Release workflows build native Rust binaries for Linux (static musl), Windows
-(static CRT), and macOS, on amd64 and arm64. Before running
+Release workflows check the `sshpiperd` executable's linkage before uploading it
+for both amd64 and arm64. Linux uses static musl (no dynamic loader or shared
+library dependencies). Windows links the CRT statically and imports only Windows
+system DLLs; no Visual C++ redistributable is needed. On macOS, Apple
+[does not support fully static executables](https://developer.apple.com/library/archive/qa/qa1118/_index.html):
+the daemon links third-party code statically but uses Apple's system libraries
+and frameworks. These guarantees apply to the release artifacts, not arbitrary
+host-default `cargo build` invocations. Before running
 `goreleaser release --snapshot --clean` locally, place those binaries under
 `native/<os>_<arch>/sshpiperd[.exe]`, using the artifacts from the `rust-build.yml`
 workflow. GoReleaser builds the unchanged Go components and includes the native

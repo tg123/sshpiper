@@ -89,6 +89,16 @@ impl Settings {
                         .or_default()
                         .push([key.clone(), value]);
                 }
+                if namespace == "sshpiperd"
+                    && matches!(
+                        key.as_str(),
+                        "allowed-channel-types" | "allowed-global-requests"
+                    )
+                    && !value.is_null()
+                {
+                    // Dropping an explicitly empty allowlist would allow every type.
+                    settings.default(namespace, key, String::new());
+                }
             }
         }
         settings.default("sshpiperd", "server-key-generate-mode", "notexist".into());
@@ -256,6 +266,58 @@ mod tests {
         assert_eq!(commands.len(), 2);
         assert_eq!(commands[0][1], "--target=host with spaces:22");
         assert_eq!(commands[1][1], "--max-failures=3");
+    }
+
+    #[test]
+    fn empty_allowlists_deny_all_but_unset_allows_all() {
+        let root = Path::new(".");
+        for (value, blocked) in [
+            (None, false),
+            (Some(Value::Null), false),
+            (Some(json!("")), true),
+            (Some(json!([""])), true),
+            (Some(json!([])), true),
+        ] {
+            let document = match value {
+                None => json!({}),
+                Some(value) => json!({"sshpiperd": {
+                    "allowed-channel-types": value, "allowed-global-requests": value,
+                }}),
+            };
+            let config = Settings::from_document(document, root)
+                .unwrap()
+                .config(root)
+                .unwrap();
+            assert_eq!(config.channel_policy().unwrap().blocked("session"), blocked);
+            assert_eq!(
+                config
+                    .global_request_policy()
+                    .unwrap()
+                    .blocked("tcpip-forward"),
+                blocked
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_log_levels_work_for_cli_and_cached_snap_configs() {
+        let error_filter = Config::try_parse_from(["sshpiperd", "--log-level", "error", "fixed"])
+            .unwrap()
+            .log_filter()
+            .unwrap()
+            .to_string();
+        for level in ["fatal", "panic"] {
+            let cli = Config::try_parse_from(["sshpiperd", "--log-level", level, "fixed"]).unwrap();
+            let cache: Settings = serde_json::from_value(json!({
+                "sshpiperd.plugins": [["fixed"]],
+                "sshpiperd": [["log-level", level]],
+            }))
+            .unwrap();
+            for config in [cli, cache.config(Path::new(".")).unwrap()] {
+                assert_eq!(config.log_filter().unwrap().to_string(), error_filter);
+                assert_eq!(config.log_level, level);
+            }
+        }
     }
 
     #[test]

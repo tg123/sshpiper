@@ -1,4 +1,4 @@
-use std::{ffi::OsString, time::Duration};
+use std::{ffi::OsString, path::PathBuf, time::Duration};
 
 use anyhow::{bail, Result};
 use clap::Parser;
@@ -129,6 +129,16 @@ pub struct Config {
 }
 
 impl Config {
+    pub fn log_filter(&self) -> Result<tracing_subscriber::EnvFilter> {
+        let level = match self.log_level.to_ascii_lowercase().as_str() {
+            "fatal" | "panic" => "error",
+            _ => &self.log_level,
+        };
+        Ok(tracing_subscriber::EnvFilter::try_new(format!(
+            "warn,sshpiperd={level},sshpiper_transport={level}"
+        ))?)
+    }
+
     pub fn validate(&self) -> Result<()> {
         self.transport_algorithms()?;
         self.channel_policy()?;
@@ -215,7 +225,7 @@ impl Config {
                 let found = directories
                     .iter()
                     .map(|dir| dir.join(&plugin))
-                    .find(|path| path.is_file());
+                    .find_map(plugin_executable);
                 arguments.push(found.map(|path| path.into_os_string()).unwrap_or(plugin));
             }
         }
@@ -228,5 +238,34 @@ impl Config {
             bail!("at least one plugin is required");
         }
         Ok(commands)
+    }
+}
+
+fn plugin_executable(path: PathBuf) -> Option<PathBuf> {
+    if path.is_file() {
+        return Some(path);
+    }
+    #[cfg(windows)]
+    if path.extension().is_none() {
+        let exe = path.with_extension("exe");
+        return exe.is_file().then_some(exe);
+    }
+    None
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_extensionless_plugin_executables() {
+        let directory = tempfile::tempdir().unwrap();
+        let name = directory.path().join("workingdir");
+        let exe = name.with_extension("exe");
+        std::fs::write(&exe, []).unwrap();
+        assert_eq!(plugin_executable(name.clone()), Some(exe.clone()));
+        assert_eq!(plugin_executable(exe.clone()), Some(exe));
+        std::fs::write(&name, []).unwrap();
+        assert_eq!(plugin_executable(name.clone()), Some(name));
     }
 }

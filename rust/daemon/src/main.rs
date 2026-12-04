@@ -17,7 +17,6 @@ use tokio::{
     net::{TcpListener, TcpStream},
     task::JoinSet,
 };
-use tracing_subscriber::EnvFilter;
 
 mod logging;
 
@@ -54,12 +53,7 @@ fn main() -> Result<()> {
         Some("--internal-snap-launch") if arguments.len() == 2 => sshpiperd::snap::load()?,
         _ => Config::parse_from(arguments),
     };
-    let level = if config.log_level == "trace" {
-        "trace"
-    } else {
-        config.log_level.as_str()
-    };
-    let filter = EnvFilter::try_new(format!("warn,sshpiperd={level},sshpiper_transport={level}"))?;
+    let filter = config.log_filter()?;
     if config.log_format == "json" {
         tracing_subscriber::fmt()
             .with_env_filter(filter)

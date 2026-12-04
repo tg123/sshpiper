@@ -11,8 +11,19 @@ COPY libplugin/connovergrpc/connovergrpc.proto libplugin/connovergrpc/connovergr
 COPY libadmin/admin.proto libadmin/admin.proto
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/rust/target \
-    SSHPIPERD_VERSION="${VER}" cargo build --locked --release --manifest-path rust/Cargo.toml --bin sshpiperd && \
-    mkdir /out && cp rust/target/release/sshpiperd /out/sshpiperd
+    <<HEREDOC
+    set -eu
+    target=$(rustc -vV | sed -n 's/^host: //p')
+    SSHPIPERD_VERSION="${VER}" RUSTFLAGS="-C target-feature=+crt-static" \
+      cargo build --locked --release --target "$target" --manifest-path rust/Cargo.toml --bin sshpiperd
+    binary="rust/target/$target/release/sshpiperd"
+    headers=$(readelf -lWd "$binary")
+    if printf '%s\n' "$headers" | grep -Eq 'INTERP|\(NEEDED\)'; then
+      echo "Linux daemon must not require a dynamic loader or shared libraries" >&2
+      exit 1
+    fi
+    mkdir /out && cp "$binary" /out/sshpiperd
+HEREDOC
 
 FROM docker.io/node:24-bookworm-slim AS web-builder
 WORKDIR /web

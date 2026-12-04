@@ -204,8 +204,9 @@ impl SshPiperAdmin for Registry {
             }
             loop {
                 let frame = tokio::select! {
-                    _ = live.cancel.cancelled() => break,
+                    biased;
                     frame = receiver.recv() => frame,
+                    _ = live.cancel.cancelled() => break,
                 };
                 match frame {
                     Ok(frame) => yield frame,
@@ -215,5 +216,47 @@ impl SshPiperAdmin for Registry {
             }
         };
         Ok(Response::new(Box::pin(stream)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures_util::StreamExt;
+
+    #[tokio::test]
+    async fn finished_session_stream_drains_buffered_output() {
+        let registry = Registry {
+            info: ServerInfoResponse::default(),
+            sessions: Default::default(),
+        };
+        let live = LiveSession::new(Session::default());
+        registry.insert(live.clone());
+        let mut stream = registry
+            .stream_session(Request::new(StreamSessionRequest::default()))
+            .await
+            .unwrap()
+            .into_inner();
+        let output = |index| SessionFrame {
+            frame: Some(session_frame::Frame::Event(AsciicastEvent {
+                kind: "o".into(),
+                data: vec![index],
+                ..Default::default()
+            })),
+        };
+        for index in 0..200 {
+            live.publish(output(index));
+        }
+        live.cancel.cancel();
+
+        for index in 0..200 {
+            assert_eq!(stream.next().await.unwrap().unwrap(), output(index));
+        }
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_secs(5), stream.next())
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 }
