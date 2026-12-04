@@ -262,6 +262,34 @@ fn known_hosts_requires_a_matching_non_revoked_key() {
 }
 
 #[test]
+fn known_hosts_patterns_split_host_and_port_like_go() {
+    let key = PrivateKey::random(&mut OsRng, Algorithm::Ed25519).unwrap();
+    let encoded = key.public_key().to_bytes().unwrap();
+    let trusted = key.public_key().to_openssh().unwrap();
+    for (pattern, address, expected) in [
+        // mldsa-sshd-wrapper pins a local sshd on the default port this way.
+        ("[127.0.0.1]:22", "127.0.0.1:22", true),
+        ("127.0.0.1", "127.0.0.1:22", true),
+        ("host:2222", "host:2222", true),
+        ("[*]:2222", "host:2222", true),
+        ("*", "host:22", true),
+        ("*", "host:2222", false),
+        ("[host]:22", "host:2222", false),
+        ("::1", "[::1]:22", true),
+        ("[::1]:2222", "[::1]:2222", true),
+    ] {
+        let entries = format!("{pattern} {trusted}\n");
+        assert_eq!(
+            verify_known_hosts(entries.as_bytes(), address, "", &encoded).is_ok(),
+            expected,
+            "{pattern} {address}"
+        );
+    }
+    let invalid = format!("[host] {trusted}\n");
+    assert!(verify_known_hosts(invalid.as_bytes(), "host:22", "", &encoded).is_err());
+}
+
+#[test]
 fn known_hosts_trusts_mldsa44_ed25519_keys_without_affecting_other_entries() {
     let key = MlDsa44Ed25519PrivateKey::random().unwrap();
     let other = MlDsa44Ed25519PrivateKey::random().unwrap();

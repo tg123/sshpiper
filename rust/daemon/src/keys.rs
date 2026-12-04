@@ -320,36 +320,59 @@ fn normalized(address: &str) -> String {
     }
 }
 
-fn pattern_matches(pattern: &str, hostname: &str) -> Result<bool> {
+fn hashed_matches(hashed: &str, address: &str) -> Result<bool> {
+    let (salt, hash) = hashed
+        .split_once('|')
+        .context("invalid hashed known_hosts entry")?;
+    let mut mac = hmac::Hmac::<sha1::Sha1>::new_from_slice(&STANDARD.decode(salt)?)?;
+    mac.update(normalized(address).as_bytes());
+    Ok(mac.verify_slice(&STANDARD.decode(hash)?).is_ok())
+}
+
+/// Split a host pattern like Go's knownhosts, which the Go daemon used:
+/// `[host]:port` and `host:port` carry a port, and any other pattern,
+/// including a bare IPv6 address, means port 22.
+fn pattern_host_port(pattern: &str) -> Result<(&str, &str)> {
+    if let Some(bracketed) = pattern.strip_prefix('[') {
+        return bracketed
+            .split_once("]:")
+            .context("invalid known_hosts host pattern");
+    }
+    Ok(match pattern.split_once(':') {
+        Some((host, port)) if !port.contains(':') => (host, port),
+        _ => (pattern, "22"),
+    })
+}
+
+/// Wildcards match only the host; the port must be equal.
+fn pattern_matches(pattern: &str, address: &str) -> Result<bool> {
     if let Some(hashed) = pattern.strip_prefix("|1|") {
-        let (salt, hash) = hashed
-            .split_once('|')
-            .context("invalid hashed known_hosts entry")?;
-        let mut mac = hmac::Hmac::<sha1::Sha1>::new_from_slice(&STANDARD.decode(salt)?)?;
-        mac.update(hostname.as_bytes());
-        return Ok(mac.verify_slice(&STANDARD.decode(hash)?).is_ok());
+        return hashed_matches(hashed, address);
+    }
+    let (pattern_host, pattern_port) = pattern_host_port(pattern)?;
+    let (host, port) = host_and_port(address);
+    if pattern_port != port.to_string() {
+        return Ok(false);
     }
     let regex = format!(
         "^{}$",
-        regex::escape(pattern)
+        regex::escape(pattern_host)
             .replace("\\*", ".*")
             .replace("\\?", ".")
     );
-    Ok(regex::Regex::new(&regex)?.is_match(hostname))
+    Ok(regex::Regex::new(&regex)?.is_match(&host))
 }
 
-fn host_matches(patterns: &str, names: &[String]) -> Result<bool> {
+fn host_matches(patterns: &str, address: &str) -> Result<bool> {
     let mut matched = false;
     for pattern in patterns.split(',') {
         let negated = pattern.starts_with('!');
         let pattern = pattern.strip_prefix('!').unwrap_or(pattern);
-        for name in names {
-            if pattern_matches(pattern, name)? {
-                if negated {
-                    return Ok(false);
-                }
-                matched = true;
+        if pattern_matches(pattern, address)? {
+            if negated {
+                return Ok(false);
             }
+            matched = true;
         }
     }
     Ok(matched)
@@ -372,11 +395,11 @@ pub fn verify_known_hosts(
     };
     // Like Go's knownhosts, match the dialed hostname; a resolved address must not
     // vouch for a named upstream.
-    let names = [normalized(if hostname.is_empty() {
+    let address = if hostname.is_empty() {
         netaddress
     } else {
         hostname
-    })];
+    };
     let mut trusted = false;
     for (line_number, line) in std::str::from_utf8(data)?.lines().enumerate() {
         let line = line.trim();
@@ -399,7 +422,7 @@ pub fn verify_known_hosts(
         let base64 = fields.next().context("known_hosts missing key")?;
         let key = VerifyingKey::from_openssh(&format!("{algorithm} {base64}"))
             .with_context(|| format!("invalid known_hosts key on line {}", line_number + 1))?;
-        if !host_matches(patterns, &names)? {
+        if !host_matches(patterns, address)? {
             continue;
         }
         let same_leaf = key == presented;
