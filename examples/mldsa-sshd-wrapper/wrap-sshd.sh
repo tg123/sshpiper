@@ -51,12 +51,47 @@ user_home() {
 	done
 }
 
-# append_line FILE LINE keeps LINE on its own line.
+# Updates authorized_keys as its owner, never as root: the user controls the
+# path, which may be a symlink to a file the user must not be able to write.
+# Reads the file path, the mapping key "type blob" and line, and the client
+# key "type blob" and line (empty for none) from stdin, and prints "mapping"
+# if it added the mapping key. Nothing user supplied is part of the script.
+# shellcheck disable=SC2016
+update_keys='set -eu
+umask 077
+IFS= read -r keys
+IFS= read -r mapping_id
+IFS= read -r mapping_line
+IFS= read -r client_id
+IFS= read -r client_line
+
+# append_line LINE keeps LINE on its own line.
 append_line() {
-	if [ -s "$1" ] && [ -n "$(tail -c 1 "$1")" ]; then
-		echo >>"$1"
+	if [ -s "$keys" ] && [ -n "$(tail -c 1 "$keys")" ]; then
+		echo >>"$keys"
 	fi
-	printf '%s\n' "$2" >>"$1"
+	printf "%s\n" "$1" >>"$keys"
+}
+
+mkdir -p "$(dirname "$keys")"
+if [ ! -f "$keys" ]; then
+	: >>"$keys"
+fi
+if ! grep -qF "$mapping_id" "$keys"; then
+	append_line "$mapping_line"
+	echo mapping
+fi
+if [ -n "$client_line" ] && ! grep -qF "$client_id" "$keys"; then
+	append_line "$client_line"
+fi'
+
+# as_user USER SCRIPT runs SCRIPT with sh as USER.
+as_user() {
+	if [ "$(id -un)" = "$1" ]; then
+		sh -c "$2"
+	else
+		su -s /bin/sh -c "$2" "$1"
+	fi
 }
 
 enroll() {
@@ -71,24 +106,14 @@ enroll() {
 		ssh-keygen -q -t ed25519 -N '' -C sshpiper-mldsa-wrapper -f "$mapping_key"
 	fi
 	mapping_pub=$(cut -d ' ' -f 1,2 "$mapping_key.pub")
-
-	keys="$home/$AUTHORIZED_KEYS"
-	if [ ! -f "$keys" ]; then
-		mkdir -p "$(dirname "$keys")"
-		: >"$keys"
-		chown "$name" "$(dirname "$keys")" "$keys"
+	options=
+	if [ -n "$MAPPING_KEY_FROM" ]; then
+		options="from=\"$MAPPING_KEY_FROM\" "
 	fi
+	mapping_line="${options}${mapping_pub} sshpiper-mldsa-wrapper"
 
-	restart=
-	if ! grep -qF "$mapping_pub" "$keys"; then
-		restart=", restart the wrapper to apply"
-		options=
-		if [ -n "$MAPPING_KEY_FROM" ]; then
-			options="from=\"$MAPPING_KEY_FROM\" "
-		fi
-		append_line "$keys" "${options}${mapping_pub} sshpiper-mldsa-wrapper"
-	fi
-
+	client_id=
+	client_pub=
 	if [ $# -gt 1 ]; then
 		shift
 		case "$1" in
@@ -116,11 +141,20 @@ enroll() {
 			echo "not an ssh-mldsa44-ed25519 public key: $client_pub" >&2
 			exit 1
 		fi
-		if ! grep -qF "$1 $2" "$keys"; then
-			append_line "$keys" "$client_pub"
-		fi
+		client_id="$1 $2"
 	fi
 
+	keys="$home/$AUTHORIZED_KEYS"
+	if ! added=$(printf '%s\n' "$keys" "$mapping_pub" "$mapping_line" "$client_id" "$client_pub" |
+		as_user "$name" "$update_keys"); then
+		echo "failed to update $keys as $name" >&2
+		exit 1
+	fi
+
+	restart=
+	if [ "$added" = mapping ]; then
+		restart=", restart the wrapper to apply"
+	fi
 	echo "enrolled $name in $keys$restart" >&2
 }
 

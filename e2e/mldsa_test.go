@@ -5,7 +5,9 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -148,9 +150,20 @@ func TestMLDSA44Ed25519WrapOldSshd(t *testing.T) {
 		}
 	}
 
-	// /oldsshd/.ssh is the old sshd user's ~/.ssh (/config/.ssh in host-password-old).
+	// /oldsshd/.ssh is the old sshd user's ~/.ssh (/config/.ssh in
+	// host-password-old). Mirror that user locally, as enroll updates
+	// authorized_keys as its owner.
+	const oldsshdUID = 911
+	if _, err := user.Lookup("user"); err != nil {
+		if out, err := exec.Command("useradd", "-u", strconv.Itoa(oldsshdUID), "-M", "-d", "/oldsshd", "-s", "/bin/sh", "user").CombinedOutput(); err != nil {
+			t.Fatalf("useradd: %v\n%s", err, out)
+		}
+	}
 	authorizedKeys := "/oldsshd/.ssh/authorized_keys"
-	if err := os.WriteFile(authorizedKeys, nil, 0o644); err != nil {
+	if err := os.Chown(filepath.Dir(authorizedKeys), oldsshdUID, oldsshdUID); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(authorizedKeys); err != nil && !os.IsNotExist(err) {
 		t.Fatal(err)
 	}
 
@@ -173,13 +186,31 @@ func TestMLDSA44Ed25519WrapOldSshd(t *testing.T) {
 		"SSHD_PORT":        "2222",
 		"SSHD_HOSTKEYS":    filepath.Join(keysDir, "*.pub"),
 		"STATE_DIR":        stateDir,
-		"USERS":            "user:/oldsshd",
 		"MAPPING_KEY_FROM": localIP,
 	} {
 		t.Setenv(k, v)
 	}
 
 	const script = "../examples/mldsa-sshd-wrapper/wrap-sshd.sh"
+
+	// enroll must not write through a symlink to a file only root may write.
+	rootKeys := filepath.Join(dir, "root_authorized_keys")
+	if err := os.WriteFile(rootKeys, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(rootKeys, authorizedKeys); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("sh", script, "enroll", "user").CombinedOutput(); err == nil || !strings.Contains(string(out), "Permission denied") {
+		t.Fatalf("enroll did not fail to write through a symlink to a root owned file: %v\n%s", err, out)
+	}
+	if b, err := os.ReadFile(rootKeys); err != nil || len(b) != 0 {
+		t.Fatalf("root owned file changed: %v %q", err, b)
+	}
+	if err := os.Remove(authorizedKeys); err != nil {
+		t.Fatal(err)
+	}
+
 	clientPub, err := os.ReadFile(clientKey + ".pub")
 	if err != nil {
 		t.Fatal(err)

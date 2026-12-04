@@ -21,6 +21,10 @@ file, then logs in to `sshd` as the same user with a wrapper-owned Ed25519
 mapping key. Enrolling a user adds the mapping key to their `authorized_keys`,
 restricted with `from="127.0.0.1,::1"` so it only works through the wrapper.
 
+The wrapper cannot enforce `authorized_keys` options, so it ignores any
+`ssh-mldsa44-ed25519` entry that has them (`from=`, `command=`, `restrict`,
+...). List client keys on plain lines without options.
+
 ## Try it with Docker
 
 [`docker-compose.yml`](./docker-compose.yml) runs an old OpenSSH 9.2 `sshd`
