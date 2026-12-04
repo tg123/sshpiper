@@ -47,8 +47,16 @@ ssh -p 2222 alice@server
 ```
 
 Older clients are refused because they share neither a host key algorithm nor
-a key exchange with the front. Once clients have moved, bind `sshd` to
-`127.0.0.1` (or firewall it) and move the front to port 22.
+a key exchange with the front. Once clients have moved, make `sshd` listen on
+loopback only on another port, for example `ListenAddress 127.0.0.1:2200` in
+`sshd_config`, and move the front to port 22:
+
+```bash
+SSHD_PORT=2200 LISTEN_PORT=22 ./wrap-sshd.sh
+```
+
+The mapping key's `from=` restriction still matches because the front reaches
+`sshd` over loopback.
 
 | Variable | Default | Description |
 | --- | --- | --- |
@@ -56,7 +64,7 @@ a key exchange with the front. Once clients have moved, bind `sshd` to
 | `PLUGIN_DIR` | `$(dirname $SSHPIPERD)/plugins` | directory that holds the `yaml` plugin |
 | `LISTEN_ADDRESS` | `0.0.0.0` | address the front listens on |
 | `LISTEN_PORT` | `2222` | port the front listens on |
-| `SSHD_HOST` | `127.0.0.1` | address of the wrapped sshd |
+| `SSHD_HOST` | `127.0.0.1` | address of the wrapped sshd, IPv6 without brackets |
 | `SSHD_PORT` | `22` | port of the wrapped sshd |
 | `SSHD_HOSTKEYS` | `/etc/ssh/ssh_host_*_key.pub` | sshd host public keys to pin |
 | `AUTHORIZED_KEYS` | `.ssh/authorized_keys` | authorized keys file, relative to each home directory |

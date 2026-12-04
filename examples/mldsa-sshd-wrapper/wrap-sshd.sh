@@ -122,6 +122,11 @@ run() {
 		exit 1
 	fi
 
+	case "$SSHD_HOST" in
+	*:*) sshd_addr="[$SSHD_HOST]:$SSHD_PORT" ;;
+	*) sshd_addr="$SSHD_HOST:$SSHD_PORT" ;;
+	esac
+
 	config="$STATE_DIR/sshpiperd.yaml"
 	printf 'version: "1.0"\npipes:\n' >"$config"
 	list_users | while IFS=: read -r name home; do
@@ -136,7 +141,7 @@ run() {
     - username: "$name"
       authorized_keys: "$keys"
   to:
-    host: "$SSHD_HOST:$SSHD_PORT"
+    host: "$sshd_addr"
     username: "$name"
     private_key: "$mapping_key"
     known_hosts: "$known_hosts"
