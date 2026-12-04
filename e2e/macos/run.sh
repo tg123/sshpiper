@@ -15,7 +15,7 @@ compose=(docker compose --project-name "$project"
 cleanup() {
     local status=$?
     trap - EXIT
-    if ! "${compose[@]}" logs --no-color host-password; then
+    if ! "${compose[@]}" logs --no-color host-password host-mldsa; then
         echo "Could not collect Compose SSH server logs" >&2
     fi
     if ! "${compose[@]}" down --volumes; then
@@ -30,13 +30,17 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-"${compose[@]}" up --detach --wait --wait-timeout 120 host-password
+"${compose[@]}" up --detach --wait --wait-timeout 120 host-password host-mldsa
 upstream="$("${compose[@]}" port host-password 2222)"
-if [[ ! "$upstream" =~ ^127\.0\.0\.1:[0-9]+$ ]]; then
-    echo "Unexpected Compose SSH endpoint: $upstream" >&2
-    exit 1
-fi
+mldsa_upstream="$("${compose[@]}" port host-mldsa 2222)"
+for endpoint in "$upstream" "$mldsa_upstream"; do
+    if [[ ! "$endpoint" =~ ^127\.0\.0\.1:[0-9]+$ ]]; then
+        echo "Unexpected Compose SSH endpoint: $endpoint" >&2
+        exit 1
+    fi
+done
 
 export SSHPIPERD_E2E_UPSTREAM="$upstream"
+export SSHPIPERD_E2E_MLDSA_UPSTREAM="$mldsa_upstream"
 export CGO_ENABLED=0 GOWORK=off
 go -C "$root" test -v -count=1 -tags e2e -timeout 10m ./e2e/native

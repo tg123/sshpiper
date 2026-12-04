@@ -3,6 +3,7 @@ package e2e_test
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -105,4 +106,111 @@ func TestMLDSA44Ed25519HostKey(t *testing.T) {
 			checkSharedFileContent(t, targetfie, randtext)
 		})
 	}
+}
+
+// TestMLDSA44Ed25519WrapOldSshd runs examples/mldsa-sshd-wrapper in front of
+// OpenSSH 8.1, which predates ssh-mldsa44-ed25519.
+func TestMLDSA44Ed25519WrapOldSshd(t *testing.T) {
+	dir := t.TempDir()
+	keysDir := filepath.Join(dir, "sshd-keys")
+	if err := os.Mkdir(keysDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// Stand-in for the local /etc/ssh/ssh_host_*_key.pub files of the old sshd.
+	scan, err := runAndGetStdout("ssh-keyscan", "-p", "2222", "host-password-old")
+	if err != nil {
+		t.Fatalf("ssh-keyscan: %v", err)
+	}
+	n := 0
+	for _, line := range strings.Split(string(scan), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) != 3 || strings.HasPrefix(line, "#") {
+			continue
+		}
+		n++
+		pub := fields[1] + " " + fields[2] + "\n"
+		if err := os.WriteFile(filepath.Join(keysDir, fmt.Sprintf("ssh_host_%d_key.pub", n)), []byte(pub), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n == 0 {
+		t.Fatalf("no host keys scanned: %s", scan)
+	}
+
+	piperaddr, piperport := nextAvailablePiperAddress()
+	stateDir := filepath.Join(dir, "state")
+	for k, v := range map[string]string{
+		"SSHPIPERD":      "/sshpiperd/sshpiperd",
+		"PLUGIN_DIR":     "/sshpiperd/plugins",
+		"LISTEN_ADDRESS": "127.0.0.1",
+		"LISTEN_PORT":    piperport,
+		"SSHD_HOST":      "host-password-old",
+		"SSHD_PORT":      "2222",
+		"SSHD_HOSTKEYS":  filepath.Join(keysDir, "*.pub"),
+		"STATE_DIR":      stateDir,
+	} {
+		t.Setenv(k, v)
+	}
+
+	piper, _, _, err := runCmd("sh", "../examples/mldsa-sshd-wrapper/wrap-sshd.sh")
+	if err != nil {
+		t.Fatalf("failed to run wrap-sshd.sh: %v", err)
+	}
+	defer killCmd(piper)
+
+	waitForEndpointReady(piperaddr)
+
+	pub, err := runAndGetStdout(openssh106Keyg, "-y", "-f", filepath.Join(stateDir, "ssh_host_mldsa44_ed25519_key"))
+	if err != nil {
+		t.Fatalf("failed to read generated host key: %v", err)
+	}
+	if !strings.HasPrefix(string(pub), mldsaKeyAlgo+" ") {
+		t.Fatalf("generated host key is not %s: %s", mldsaKeyAlgo, pub)
+	}
+	knownHosts := filepath.Join(dir, "known_hosts")
+	if err := os.WriteFile(knownHosts, fmt.Appendf(nil, "[127.0.0.1]:%v %s", piperport, pub), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("openssh-10.6", func(t *testing.T) {
+		randtext := uuid.New().String()
+		targetfie := uuid.New().String()
+
+		c, stdin, stdout, err := runCmd(openssh106,
+			"-v",
+			"-o", "StrictHostKeyChecking=yes",
+			"-o", "UserKnownHostsFile="+knownHosts,
+			"-o", "RequestTTY=yes",
+			"-p", piperport,
+			"-l", "user",
+			"127.0.0.1",
+			fmt.Sprintf(`sh -c "echo -n %v > /shared/%v"`, randtext, targetfie),
+		)
+		if err != nil {
+			t.Fatalf("failed to run %v: %v", openssh106, err)
+		}
+		defer killCmd(c)
+
+		enterPassword(stdin, stdout, "pass")
+
+		time.Sleep(time.Second) // wait for file flush
+
+		checkSharedFileContent(t, targetfie, randtext)
+	})
+
+	t.Run("openssh-9.8-rejected", func(t *testing.T) {
+		out, err := exec.Command("ssh-9.8p1",
+			"-o", "BatchMode=yes",
+			"-o", "StrictHostKeyChecking=no",
+			"-o", "UserKnownHostsFile=/dev/null",
+			"-p", piperport,
+			"-l", "user",
+			"127.0.0.1",
+			"true",
+		).CombinedOutput()
+		if err == nil || !strings.Contains(string(out), "no matching") {
+			t.Fatalf("expected OpenSSH 9.8 to fail negotiation, err=%v output=%s", err, out)
+		}
+	})
 }
