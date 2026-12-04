@@ -8,7 +8,7 @@
 #       Add the sshpiper mapping key to ~user/.ssh/authorized_keys so sshd
 #       accepts logins forwarded by sshpiperd, and optionally the user's
 #       ssh-mldsa44-ed25519 client key, pasted as one line (a .pub file path
-#       or - for stdin also work). Restart the wrapper afterwards.
+#       or - for stdin also work). Restart the wrapper after enrolling a new user.
 #   wrap-sshd.sh [run]
 #       Serve enrolled users. Clients log in with an ssh-mldsa44-ed25519 key
 #       listed in their ~/.ssh/authorized_keys (sshd itself ignores it).
@@ -79,7 +79,9 @@ enroll() {
 		chown "$name" "$(dirname "$keys")" "$keys"
 	fi
 
+	restart=
 	if ! grep -qF "$mapping_pub" "$keys"; then
+		restart=", restart the wrapper to apply"
 		options=
 		if [ -n "$MAPPING_KEY_FROM" ]; then
 			options="from=\"$MAPPING_KEY_FROM\" "
@@ -119,7 +121,7 @@ enroll() {
 		fi
 	fi
 
-	echo "enrolled $name in $keys, restart the wrapper to apply" >&2
+	echo "enrolled $name in $keys$restart" >&2
 }
 
 run() {

@@ -21,6 +21,31 @@ file, then logs in to `sshd` as the same user with a wrapper-owned Ed25519
 mapping key. Enrolling a user adds the mapping key to their `authorized_keys`,
 restricted with `from="127.0.0.1,::1"` so it only works through the wrapper.
 
+## Try it with Docker
+
+[`docker-compose.yml`](./docker-compose.yml) runs an old OpenSSH 9.2 `sshd`
+(Debian bookworm) wrapped by `wrap-sshd.sh` in one container, with an OpenSSH
+10.6 `client` and an OpenSSH 9.8 `old-client`. Run the whole flow with
+[`verify.sh`](./verify.sh), or step through it:
+
+```bash
+docker compose up -d --build
+
+# client: create a key and print the line to paste
+docker compose exec client sh -c 'mkdir -p ~/.ssh && ssh-keygen -t mldsa44-ed25519 -N "" -f ~/.ssh/id_mldsa44_ed25519'
+docker compose exec client cat /root/.ssh/id_mldsa44_ed25519.pub
+
+# server: enroll it (paste the line)
+docker compose exec server wrap-sshd.sh enroll alice ssh-mldsa44-ed25519 AAAA...
+
+# client: log in through the wrapper to the old sshd
+docker compose exec client ssh -v -p 2222 alice@server
+
+# older clients are refused
+docker compose exec old-client ssh -p 2222 alice@server
+```
+
+The wrapper is also published on `127.0.0.1:2222` for a local OpenSSH 10.6+.
 ## Usage
 
 ### Client
