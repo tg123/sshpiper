@@ -237,6 +237,7 @@ mod tests {
                     "plugins": "fixed failtoban", "port": 2223,
                     "disable-local-forwarding": true, "reply-ping": false,
                     "inject-env": ["FIRST=has spaces", "SECOND=value"],
+                    "server-key-generate-type": "ssh-mldsa44-ed25519",
                 },
                 "fixed": { "target": "host with spaces:22" },
                 "failtoban": { "max-failures": 3 },
@@ -250,6 +251,7 @@ mod tests {
         assert!(config.disable_local_forwarding);
         assert!(!config.reply_ping);
         assert_eq!(config.inject_env, ["FIRST=has spaces", "SECOND=value"]);
+        assert_eq!(config.server_key_generate_type, "ssh-mldsa44-ed25519");
         let commands = config.plugin_commands().unwrap();
         assert_eq!(commands.len(), 2);
         assert_eq!(commands[0][1], "--target=host with spaces:22");

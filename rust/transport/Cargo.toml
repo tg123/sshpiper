@@ -8,7 +8,9 @@ publish.workspace = true
 [dependencies]
 base64 = "0.22"
 bytes = "1"
+ed25519-dalek = "2"
 futures-util = { version = "0.3", features = ["sink"] }
+libcrux-ml-dsa = { version = "0.0.11", default-features = false, features = ["mldsa44", "std"] }
 libcrux-ml-kem = { version = "0.0.11", default-features = false, features = ["mlkem768", "std"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
 ring = "0.17"
@@ -28,7 +30,9 @@ aes-gcm = "0.10"
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "time", "process"] }
 [target.'cfg(target_arch = "x86_64")'.dependencies]
+libcrux-ml-dsa = { version = "0.0.11", default-features = false, features = ["simd256"] }
 libcrux-ml-kem = { version = "0.0.11", default-features = false, features = ["simd256"] }
 
 [target.'cfg(target_arch = "aarch64")'.dependencies]
+libcrux-ml-dsa = { version = "0.0.11", default-features = false, features = ["simd128"] }
 libcrux-ml-kem = { version = "0.0.11", default-features = false, features = ["simd128"] }

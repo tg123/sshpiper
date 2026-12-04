@@ -75,7 +75,8 @@ independent rekeying on each side. Channel IDs and unknown connection payloads a
 not rewritten. The transport prefers `mlkem768x25519-sha256` (using unmodified
 libcrux ML-KEM) and also supports `curve25519-sha256`, Ed25519,
 RSA-SHA2 and ECDSA P-256/P-384/P-521 host keys (including host certificates),
-AES-128/256-GCM, and no compression.
+post-quantum hybrid `ssh-mldsa44-ed25519` host keys (OpenSSH 10.6+, using
+unmodified libcrux ML-DSA with Ed25519), AES-128/256-GCM, and no compression.
 The direct transport API serializes operations and becomes unusable if an
 operation is cancelled; its split driver provides cancellation-safe receives and
 concurrent sending/receiving.
@@ -106,6 +107,10 @@ all types. The corresponding `SSHPIPERD_ALLOWED_CHANNEL_TYPES`,
 denials even when the corresponding types appear in an allowlist.
 Private keys may use OpenSSH, PKCS#8 (Ed25519, RSA, or NIST EC), PKCS#1 RSA,
 or named-curve SEC1 EC PEM encoding, including keys produced by Go plugins.
+Unencrypted OpenSSH `ssh-mldsa44-ed25519` keys can serve as host keys and as
+upstream credentials. `--server-key-generate-type ssh-mldsa44-ed25519` (or
+`SSHPIPERD_SERVER_KEY_GENERATE_TYPE`) generates such a host key instead of the
+default `ed25519`.
 Downstream algorithm lists can restrict and reorder the supported algorithms,
 including the legacy `curve25519-sha256@libssh.org` name. AES-GCM authenticates
 packets internally, so separate MAC algorithms are not used. Unsupported algorithms
@@ -117,12 +122,14 @@ rekeying. Cross-provider tests verify AES-128/256 packet compatibility against
 RustCrypto, including tamper rejection and packet-size boundaries.
 `--allowed-downstream-pubkey-algos` accepts signature algorithm names:
 `ssh-ed25519`, `rsa-sha2-512`, `rsa-sha2-256`, `ecdsa-sha2-nistp256`,
-`ecdsa-sha2-nistp384`, and `ecdsa-sha2-nistp521`. These restrictions also apply
-to the corresponding certificate authentication algorithms; use the signature
-name, not a certificate key type or the SHA-1 `ssh-rsa` algorithm.
+`ecdsa-sha2-nistp384`, `ecdsa-sha2-nistp521`, and `ssh-mldsa44-ed25519`.
+These restrictions also apply to the corresponding certificate authentication
+algorithms; use the signature name, not a certificate key type or the SHA-1
+`ssh-rsa` algorithm.
 Compared with the former Go daemon, the supported transport algorithm set is
 deliberately limited to the algorithms listed above: AES-CTR/CBC, standalone
-HMAC modes, NIST ECDH and finite-field DH key exchange, SHA-1 signatures, and
+HMAC modes, NIST ECDH and finite-field DH key exchange, SHA-1 signatures,
+pure ML-DSA (`ssh-mldsa-44/65/87`) keys, `ssh-mldsa44-ed25519` certificates, and
 compression are not implemented.
 
 From `e2e`, run `docker compose up --build --exit-code-from testrunner`.

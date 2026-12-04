@@ -361,7 +361,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Transport<S> {
             string(&mut reply, &public);
             string(
                 &mut reply,
-                &crate::sign(&identity.private, &hash, &negotiated.host_key)?,
+                &identity.private.sign(&hash, &negotiated.host_key)?,
             );
             self.send_packet(reply.into()).await?;
             (hash, shared)
@@ -413,8 +413,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Transport<S> {
                     "host key does not match negotiated algorithm",
                 ));
             }
-            crate::verify_signature(
-                &crate::public_key(host_key)?,
+            crate::VerifyingKey::from_bytes(host_key)?.verify(
                 &hash,
                 signature,
                 &negotiated.host_key,

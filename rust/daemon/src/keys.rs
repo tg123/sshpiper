@@ -15,13 +15,26 @@ use ssh_key::{
     public::{EcdsaPublicKey, KeyData},
     Algorithm, LineEnding, PrivateKey, PublicKey,
 };
-use sshpiper_transport::{Certificate, HostIdentity, HostKeyVerifier};
+use sshpiper_transport::{
+    Certificate, HostIdentity, HostKeyVerifier, MlDsa44Ed25519PrivateKey, SigningKey, VerifyingKey,
+    MLDSA44_ED25519,
+};
 
 use crate::{
     config::Config,
     plugin::Plugin,
     proto::plugin::{ConnMeta, VerifyHostKeyRequest},
 };
+
+/// Parse a private key, including OpenSSH `ssh-mldsa44-ed25519` keys, which
+/// [`private_key`] cannot represent.
+pub fn signing_key(data: &[u8]) -> Result<SigningKey> {
+    let pem = pem::parse(data)?;
+    if pem.tag() == "OPENSSH PRIVATE KEY" {
+        return Ok(SigningKey::from_openssh_bytes(pem.contents())?);
+    }
+    Ok(private_key(data)?.into())
+}
 
 pub fn private_key(data: &[u8]) -> Result<PrivateKey> {
     let pem = pem::parse(data)?;
@@ -138,7 +151,7 @@ pub fn host_identities(config: &Config) -> Result<Vec<HostIdentity>> {
         .as_deref()
         .filter(|data| !data.is_empty())
     {
-        keys.push(private_key(&STANDARD.decode(data)?)?);
+        keys.push(signing_key(&STANDARD.decode(data)?)?);
     } else {
         let mut paths =
             glob::glob(&config.server_key)?.collect::<std::result::Result<Vec<_>, _>>()?;
@@ -149,7 +162,12 @@ pub fn host_identities(config: &Config) -> Result<Vec<HostIdentity>> {
                 bail!("cannot generate a host key at a glob pattern");
             }
             let path = std::path::PathBuf::from(&config.server_key);
-            let key = PrivateKey::random(&mut rand_core::OsRng, Algorithm::Ed25519)?;
+            let key = match config.server_key_generate_type.as_str() {
+                MLDSA44_ED25519 => MlDsa44Ed25519PrivateKey::random()?.to_openssh("")?,
+                "ed25519" => PrivateKey::random(&mut rand_core::OsRng, Algorithm::Ed25519)?
+                    .to_openssh(LineEnding::LF)?,
+                kind => bail!("unknown server-key-generate-type {kind}"),
+            };
             let mut options = OpenOptions::new();
             options.write(true);
             if config.server_key_generate_mode == "always" {
@@ -163,7 +181,7 @@ pub fn host_identities(config: &Config) -> Result<Vec<HostIdentity>> {
                 options.mode(0o600);
             }
             match options.open(&path) {
-                Ok(mut file) => file.write_all(key.to_openssh(LineEnding::LF)?.as_bytes())?,
+                Ok(mut file) => file.write_all(key.as_bytes())?,
                 Err(error)
                     if error.kind() == std::io::ErrorKind::AlreadyExists
                         && config.server_key_generate_mode == "notexist" => {}
@@ -172,7 +190,7 @@ pub fn host_identities(config: &Config) -> Result<Vec<HostIdentity>> {
             paths = vec![path];
         }
         for path in paths {
-            keys.push(private_key(&std::fs::read(&path).with_context(|| {
+            keys.push(signing_key(&std::fs::read(&path).with_context(|| {
                 format!("reading host key {}", path.display())
             })?)?);
         }
@@ -222,7 +240,9 @@ pub fn host_identities(config: &Config) -> Result<Vec<HostIdentity>> {
             Some(
                 certificates.iter().find(|cert| {
                     cert.cert_type() == CertType::Host
-                        && cert.public_key() == key.public_key().key_data()
+                        && key
+                            .ssh()
+                            .is_some_and(|key| cert.public_key() == key.public_key().key_data())
                 })
                 .context("no host certificate in --server-cert/--server-cert-data matches configured private key")?
                 .clone(),
@@ -341,7 +361,7 @@ pub fn verify_known_hosts(
     netaddress: &str,
     encoded: &[u8],
 ) -> Result<()> {
-    let presented = sshpiper_transport::public_key(encoded)?;
+    let presented = VerifyingKey::from_bytes(encoded)?;
     let certificate = if sshpiper_transport::wire::Reader(encoded)
         .text()?
         .ends_with("-cert-v01@openssh.com")
@@ -377,15 +397,17 @@ pub fn verify_known_hosts(
         };
         let algorithm = fields.next().context("known_hosts missing algorithm")?;
         let base64 = fields.next().context("known_hosts missing key")?;
-        let key = PublicKey::from_openssh(&format!("{algorithm} {base64}"))
+        let key = VerifyingKey::from_openssh(&format!("{algorithm} {base64}"))
             .with_context(|| format!("invalid known_hosts key on line {}", line_number + 1))?;
         if !host_matches(patterns, &names)? {
             continue;
         }
-        let same_leaf = key.key_data() == presented.key_data();
-        let same_ca = certificate
-            .as_ref()
-            .is_some_and(|cert| cert.signature_key() == key.key_data());
+        let same_leaf = key == presented;
+        let authority = certificate.as_ref().and_then(|cert| {
+            key.ssh()
+                .filter(|key| cert.signature_key() == key.key_data())
+        });
+        let same_ca = authority.is_some();
         match marker {
             "@revoked" if same_leaf || same_ca => bail!("upstream host key is revoked"),
             "@revoked" => {}
@@ -393,7 +415,7 @@ pub fn verify_known_hosts(
                 let cert = certificate
                     .as_ref()
                     .context("CA entry requires a host certificate")?;
-                cert.validate(&key)?;
+                cert.validate(authority.as_ref().context("CA entry requires a CA key")?)?;
                 let host = host_and_port(hostname).0;
                 if cert.cert_type() != CertType::Host
                     || !cert.critical_options().is_empty()

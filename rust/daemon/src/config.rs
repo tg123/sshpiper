@@ -31,6 +31,9 @@ pub struct Config {
     #[arg(long, env = "SSHPIPERD_SERVER_KEY_GENERATE_MODE", default_value = "disable",
         value_parser = ["disable", "notexist", "always"])]
     pub server_key_generate_mode: String,
+    #[arg(long, env = "SSHPIPERD_SERVER_KEY_GENERATE_TYPE", default_value = "ed25519",
+        value_parser = ["ed25519", "ssh-mldsa44-ed25519"])]
+    pub server_key_generate_type: String,
     #[arg(long, env = "SSHPIPERD_LOGIN_GRACE_TIME", default_value = "30s", value_parser = humantime::parse_duration)]
     pub login_grace_time: Duration,
     #[arg(long, env = "SSHPIPERD_LOG_LEVEL", default_value = "info")]

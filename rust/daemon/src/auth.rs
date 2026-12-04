@@ -31,6 +31,7 @@ pub(crate) const SUPPORTED_SIGNATURE_ALGORITHMS: &[&str] = &[
     "ecdsa-sha2-nistp256",
     "ecdsa-sha2-nistp384",
     "ecdsa-sha2-nistp521",
+    sshpiper_transport::MLDSA44_ED25519,
 ];
 
 pub struct Authenticated {
@@ -65,19 +66,14 @@ impl UpstreamAuthState {
         Ok(())
     }
 
-    fn signature_algorithm(&self, algorithm: &Algorithm) -> Result<String> {
-        let candidates: &[&str] = match algorithm {
-            Algorithm::Rsa { .. } => &["rsa-sha2-512", "rsa-sha2-256"],
-            _ => &[algorithm.as_str()],
-        };
-        candidates
-            .iter()
+    fn signature_algorithm(&self, key_algorithm: &str) -> Result<String> {
+        sshpiper_transport::signature_algorithms(key_algorithm)
+            .into_iter()
             .find(|candidate| {
                 self.signature_algorithms
                     .as_ref()
-                    .is_none_or(|allowed| allowed.contains(**candidate))
+                    .is_none_or(|allowed| allowed.contains(candidate))
             })
-            .map(|algorithm| (*algorithm).to_owned())
             .context("upstream does not support this key's signature algorithms")
     }
 }
@@ -361,7 +357,7 @@ pub async fn authenticate(
                     let signed = reader.boolean()?;
                     let algorithm = reader.text()?.to_owned();
                     let encoded = reader.string()?.to_vec();
-                    let key = sshpiper_transport::public_key(&encoded)?;
+                    let key = sshpiper_transport::VerifyingKey::from_bytes(&encoded)?;
                     let signature_algorithm = sshpiper_transport::signature_algorithm(&algorithm);
                     if !SUPPORTED_SIGNATURE_ALGORITHMS.contains(&signature_algorithm)
                         || (!config.allowed_downstream_pubkey_algos.is_empty()
@@ -373,7 +369,7 @@ pub async fn authenticate(
                         bail!("unsupported downstream public-key algorithm");
                     }
                     let encoded_algorithm = Reader(&encoded).text()?.to_owned();
-                    let expected = if key.algorithm().is_rsa() {
+                    let expected = if key.is_rsa() {
                         if algorithm.ends_with("-cert-v01@openssh.com") {
                             "ssh-rsa-cert-v01@openssh.com"
                         } else {
@@ -392,12 +388,7 @@ pub async fn authenticate(
                         let mut signed_data = Vec::new();
                         string(&mut signed_data, downstream.session_id());
                         signed_data.extend_from_slice(&packet[..signed_len]);
-                        sshpiper_transport::verify_signature(
-                            &key,
-                            &signed_data,
-                            signature,
-                            &algorithm,
-                        )?;
+                        key.verify(&signed_data, signature, &algorithm)?;
                     } else {
                         reader.end()?;
                     }
@@ -732,20 +723,20 @@ async fn connect_upstream(
             packet
         }
         Some(upstream::Auth::PrivateKey(credentials)) => {
-            let private = keys::private_key(&credentials.private_key)?;
+            let private = keys::signing_key(&credentials.private_key)?;
             let signature_algorithm = state.signature_algorithm(&private.algorithm())?;
             let (encoded, algorithm) = if credentials.ca_public_key.is_empty() {
-                (
-                    private.public_key().to_bytes()?,
-                    signature_algorithm.clone(),
-                )
+                (private.public_key_bytes()?, signature_algorithm.clone())
             } else {
                 let cert =
                     Certificate::from_openssh(std::str::from_utf8(&credentials.ca_public_key)?)?;
-                if cert.public_key() != private.public_key().key_data() {
+                if private
+                    .ssh()
+                    .is_none_or(|key| cert.public_key() != key.public_key().key_data())
+                {
                     bail!("upstream certificate does not match private key");
                 }
-                let algorithm = if private.algorithm().is_rsa() {
+                let algorithm = if private.algorithm() == "ssh-rsa" {
                     format!("{signature_algorithm}-cert-v01@openssh.com")
                 } else {
                     cert.algorithm().to_certificate_type()
@@ -753,10 +744,7 @@ async fn connect_upstream(
                 (cert.to_bytes(), algorithm)
             };
             let (mut packet, signed) = public_key_request(&upstream, user, &encoded, &algorithm);
-            string(
-                &mut packet,
-                &sshpiper_transport::sign(&private, &signed, &algorithm)?,
-            );
+            string(&mut packet, &private.sign(&signed, &algorithm)?);
             packet
         }
         Some(upstream::Auth::RemoteSigner(remote)) => {
@@ -768,7 +756,7 @@ async fn connect_upstream(
                 .await?
                 .into_inner();
             let key = keys::remote_public_key(&key.r#type, &key.data)?;
-            let algorithm = state.signature_algorithm(&key.algorithm())?;
+            let algorithm = state.signature_algorithm(key.algorithm().as_str())?;
             let (mut packet, signed) =
                 public_key_request(&upstream, user, &key.to_bytes()?, &algorithm);
             let (digest, remote_algorithm) = match algorithm.as_str() {
@@ -851,9 +839,9 @@ mod tests {
 
     #[test]
     fn upstream_signature_extensions_select_supported_algorithms() {
-        let rsa = Algorithm::new("ssh-rsa").unwrap();
+        let rsa = "ssh-rsa";
         let mut state = UpstreamAuthState::default();
-        assert_eq!(state.signature_algorithm(&rsa).unwrap(), "rsa-sha2-512");
+        assert_eq!(state.signature_algorithm(rsa).unwrap(), "rsa-sha2-512");
         for (value, expected) in [
             ("rsa-sha2-256", Some("rsa-sha2-256")),
             ("rsa-sha2-256,rsa-sha2-512", Some("rsa-sha2-512")),
@@ -864,7 +852,7 @@ mod tests {
             string(&mut packet, b"server-sig-algs");
             string(&mut packet, value.as_bytes());
             state.extensions(&packet).unwrap();
-            assert_eq!(state.signature_algorithm(&rsa).ok().as_deref(), expected);
+            assert_eq!(state.signature_algorithm(rsa).ok().as_deref(), expected);
         }
         for invalid in ["rsa-sha2-256,", ",rsa-sha2-512", "ssh ed25519", "\u{80}"] {
             assert!(name_list(invalid).is_err());

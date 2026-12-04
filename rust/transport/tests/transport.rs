@@ -11,7 +11,10 @@ use std::{
 use bytes::Bytes;
 use rand_core::OsRng;
 use ssh_key::{Algorithm, PrivateKey};
-use sshpiper_transport::{relay, Error, Transport, MAX_PACKET};
+use sshpiper_transport::{
+    relay, Error, HostIdentity, MlDsa44Ed25519PrivateKey, Transport, VerifyingKey, MAX_PACKET,
+    MLDSA44_ED25519,
+};
 use tokio::io::{duplex, AsyncRead, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf};
 use tokio::time::timeout;
 
@@ -371,6 +374,41 @@ async fn wrong_host_key_fails_closed() {
         tokio::try_join!(
             Transport::accept(left, key),
             Transport::connect(right, wrong.public_key().clone())
+        )
+    })
+    .await
+    .unwrap();
+    assert!(matches!(outcome, Err(Error::HostKey)));
+}
+
+#[tokio::test]
+async fn mldsa44_ed25519_host_keys_authenticate_the_key_exchange() {
+    let key = MlDsa44Ed25519PrivateKey::random().unwrap();
+    let trusted = VerifyingKey::MlDsa44Ed25519(key.public_key().clone());
+    let identity = HostIdentity::new(key, None).unwrap();
+    assert_eq!(identity.algorithms(), [MLDSA44_ED25519]);
+    let (left, right) = duplex(65536);
+    let (mut server, mut client) = timeout(Duration::from_secs(10), async {
+        tokio::try_join!(
+            Transport::accept_identities(left, vec![identity.clone()]),
+            Transport::connect_verified(right, Arc::new(trusted))
+        )
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(server.session_id(), client.session_id());
+    let packet = Bytes::from_static(&[200, 1, 2, 3]);
+    client.send(packet.clone()).await.unwrap();
+    assert_eq!(server.recv().await.unwrap(), packet);
+
+    let wrong = MlDsa44Ed25519PrivateKey::random().unwrap();
+    let wrong = VerifyingKey::MlDsa44Ed25519(wrong.public_key().clone());
+    let (left, right) = duplex(65536);
+    let outcome = timeout(Duration::from_secs(10), async {
+        tokio::try_join!(
+            Transport::accept_identities(left, vec![identity]),
+            Transport::connect_verified(right, Arc::new(wrong))
         )
     })
     .await
