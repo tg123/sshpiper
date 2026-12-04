@@ -180,20 +180,27 @@ func TestMLDSA44Ed25519WrapOldSshd(t *testing.T) {
 	}
 
 	const script = "../examples/mldsa-sshd-wrapper/wrap-sshd.sh"
-	if out, err := exec.Command("sh", script, "enroll", "user", clientKey+".pub").CombinedOutput(); err != nil {
-		t.Fatalf("enroll: %v\n%s", err, out)
+	clientPub, err := os.ReadFile(clientKey + ".pub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Paste the one-line public key, as a user would copy it from cat.
+	enrollArgs := append([]string{script, "enroll", "user"}, strings.Fields(string(clientPub))...)
+	for range 2 { // enrolling again must not duplicate entries
+		if out, err := exec.Command("sh", enrollArgs...).CombinedOutput(); err != nil {
+			t.Fatalf("enroll: %v\n%s", err, out)
+		}
+	}
+	if out, err := exec.Command("sh", script, "enroll", "user", "ssh-ed25519", "AAAA").CombinedOutput(); err == nil {
+		t.Fatalf("enroll accepted a non ssh-mldsa44-ed25519 key:\n%s", out)
 	}
 	enrolled, err := os.ReadFile(authorizedKeys)
 	if err != nil {
 		t.Fatal(err)
 	}
-	clientPub, err := os.ReadFile(clientKey + ".pub")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(enrolled), fmt.Sprintf("from=%q ssh-ed25519 ", localIP)) ||
-		!strings.Contains(string(enrolled), strings.TrimSpace(string(clientPub))) {
-		t.Fatalf("enroll did not add the mapping and client keys:\n%s", enrolled)
+	if strings.Count(string(enrolled), fmt.Sprintf("from=%q ssh-ed25519 ", localIP)) != 1 ||
+		strings.Count(string(enrolled), strings.TrimSpace(string(clientPub))) != 1 {
+		t.Fatalf("enroll did not add the mapping and client keys exactly once:\n%s", enrolled)
 	}
 
 	piper, _, _, err := runCmd("sh", script)

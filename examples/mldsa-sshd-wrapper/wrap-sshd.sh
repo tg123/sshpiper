@@ -4,10 +4,11 @@
 # only see an ssh-mldsa44-ed25519 host key and a post-quantum key exchange,
 # without upgrading or reconfiguring sshd itself.
 #
-#   wrap-sshd.sh enroll <user> [client-key.pub]
+#   wrap-sshd.sh enroll <user> [ssh-mldsa44-ed25519 AAAA... [comment]]
 #       Add the sshpiper mapping key to ~user/.ssh/authorized_keys so sshd
 #       accepts logins forwarded by sshpiperd, and optionally the user's
-#       ssh-mldsa44-ed25519 client key. Restart the wrapper afterwards.
+#       ssh-mldsa44-ed25519 client key, pasted as one line (a .pub file path
+#       or - for stdin also work). Restart the wrapper afterwards.
 #   wrap-sshd.sh [run]
 #       Serve enrolled users. Clients log in with an ssh-mldsa44-ed25519 key
 #       listed in their ~/.ssh/authorized_keys (sshd itself ignores it).
@@ -86,16 +87,34 @@ enroll() {
 		append_line "$keys" "${options}${mapping_pub} sshpiper-mldsa-wrapper"
 	fi
 
-	if [ -n "${2:-}" ]; then
-		client_pub=$(cat "$2")
-		case "$client_pub" in
-		"ssh-mldsa44-ed25519 "*) ;;
+	if [ $# -gt 1 ]; then
+		shift
+		case "$1" in
+		ssh-*)
+			# The key line pasted as arguments, e.g. the output of
+			# `cat ~/.ssh/id_mldsa44_ed25519.pub`.
+			client_pub="$*"
+			;;
+		-)
+			client_pub=$(head -n 1)
+			;;
 		*)
-			echo "$2 is not an ssh-mldsa44-ed25519 public key" >&2
-			exit 1
+			client_pub=$(head -n 1 "$1")
 			;;
 		esac
-		if ! grep -qF "$(echo "$client_pub" | cut -d ' ' -f 1,2)" "$keys"; then
+		# Drop CRs a terminal or editor may have pasted.
+		client_pub=$(printf '%s' "$client_pub" | tr -d '\r')
+		# Split into fields without expanding globs in the comment.
+		set -f
+		# shellcheck disable=SC2086
+		set -- $client_pub
+		set +f
+		if [ $# -lt 2 ] || [ "$1" != ssh-mldsa44-ed25519 ] ||
+			! printf '%s' "$2" | grep -Eq '^[A-Za-z0-9+/]+={0,2}$'; then
+			echo "not an ssh-mldsa44-ed25519 public key: $client_pub" >&2
+			exit 1
+		fi
+		if ! grep -qF "$1 $2" "$keys"; then
 			append_line "$keys" "$client_pub"
 		fi
 	fi
@@ -168,7 +187,7 @@ EOF
 case "${1:-run}" in
 enroll)
 	if [ $# -lt 2 ]; then
-		echo "usage: $0 enroll <user> [client-key.pub]" >&2
+		echo "usage: $0 enroll <user> [ssh-mldsa44-ed25519 AAAA... | key.pub | -]" >&2
 		exit 2
 	fi
 	shift
@@ -178,7 +197,7 @@ run)
 	run
 	;;
 *)
-	echo "usage: $0 [run] | enroll <user> [client-key.pub]" >&2
+	echo "usage: $0 [run] | enroll <user> [ssh-mldsa44-ed25519 AAAA... | key.pub | -]" >&2
 	exit 2
 	;;
 esac

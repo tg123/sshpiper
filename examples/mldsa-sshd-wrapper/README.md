@@ -23,29 +23,55 @@ restricted with `from="127.0.0.1,::1"` so it only works through the wrapper.
 
 ## Usage
 
-Install `sshpiperd` and its plugins from a
-[release](https://github.com/tg123/sshpiper/releases). As root, enroll each user,
-optionally adding their client key at the same time:
+### Client
+
+Each user needs OpenSSH 10.6 or newer and an `ssh-mldsa44-ed25519` key:
 
 ```bash
-./wrap-sshd.sh enroll alice /path/to/alice_id_mldsa44_ed25519.pub
+ssh -V                                  # OpenSSH_10.6 or newer
+ssh-keygen -t mldsa44-ed25519           # writes ~/.ssh/id_mldsa44_ed25519{,.pub}
+cat ~/.ssh/id_mldsa44_ed25519.pub       # send this one line to the admin
 ```
 
-Users can also append `ssh-mldsa44-ed25519` keys to `~/.ssh/authorized_keys`
-themselves at any time. Then start the wrapper, and restart it after enrolling
-new users:
+`ssh` offers `~/.ssh/id_mldsa44_ed25519` automatically. Once enrolled:
+
+```bash
+ssh -p 2222 alice@server
+```
+
+or in `~/.ssh/config`:
+
+```
+Host server-pq
+    HostName server
+    Port 2222
+    User alice
+    IdentityFile ~/.ssh/id_mldsa44_ed25519
+```
+
+The first connection shows an `MLDSA44-ED25519` host key fingerprint; compare
+it with `ssh-keygen -lf /etc/sshpiperd/mldsa-wrapper/ssh_host_mldsa44_ed25519_key`
+on the server.
+
+### Server
+
+Install `sshpiperd` and its plugins from a
+[release](https://github.com/tg123/sshpiper/releases). As root, enroll each
+user by pasting the line they sent after their name:
+
+```bash
+./wrap-sshd.sh enroll alice ssh-mldsa44-ed25519 AAAAE3NzaC1tbGRzYTQ0LWVkMjU1MTkAAAVA... alice@laptop
+```
+
+`enroll alice` alone only adds the mapping key; a `.pub` file path or `-` (read
+from stdin) also work in place of the key line. Users can append further
+`ssh-mldsa44-ed25519` keys to their own `~/.ssh/authorized_keys` at any time.
+
+Start the wrapper, and restart it after enrolling new users:
 
 ```bash
 SSHD_PORT=22 LISTEN_PORT=2222 ./wrap-sshd.sh
 ```
-
-Clients need OpenSSH 10.6 or newer:
-
-```bash
-ssh-keygen -t mldsa44-ed25519
-ssh -p 2222 alice@server
-```
-
 Older clients are refused because they share neither a host key algorithm nor
 a key exchange with the front. Once clients have moved, make `sshd` listen on
 loopback only on another port, for example `ListenAddress 127.0.0.1:2200` in
