@@ -43,28 +43,11 @@ RUN \
 HEREDOC
 
 
-# Static OpenSSH >= 10.6 client for e2e tests of ssh-mldsa44-ed25519.
-FROM docker.io/alpine:3.22 AS openssh-10-builder
-ARG OPENSSH_VERSION=10.6p2
-ARG OPENSSH_SHA256=9ae44872090cf2f06b3cf9ff147e7f16f309671340763ed2f99248398ae29d5b
-WORKDIR /build
-RUN <<HEREDOC
-  set -e
-  apk add --no-cache build-base linux-headers zlib-dev zlib-static
-  wget -q -O openssh.tar.gz "https://cdn.openbsd.org/pub/OpenBSD/OpenSSH/portable/openssh-${OPENSSH_VERSION}.tar.gz"
-  echo "${OPENSSH_SHA256}  openssh.tar.gz" | sha256sum -c -
-  tar xzf openssh.tar.gz --strip-components=1
-  ./configure --without-openssl --with-ldflags=-static
-  make -j"$(nproc)" ssh ssh-keygen
-  strip ssh ssh-keygen
-HEREDOC
-
-
 FROM builder AS testrunner
 COPY --from=farmer1992/openssh-static:V_9_8_P1 /usr/bin/ssh /usr/bin/ssh-9.8p1
 COPY --from=farmer1992/openssh-static:V_8_0_P1 /usr/bin/ssh /usr/bin/ssh-8.0p1
-COPY --from=openssh-10-builder /build/ssh /usr/bin/ssh-10.6p2
-COPY --from=openssh-10-builder /build/ssh-keygen /usr/bin/ssh-keygen-10.6p2
+COPY --from=farmer1992/openssh-static:V_10_6_P2 /usr/bin/ssh /usr/bin/ssh-10.6p2
+COPY --from=farmer1992/openssh-static:V_10_6_P2 /usr/bin/ssh-keygen /usr/bin/ssh-keygen-10.6p2
 
 
 FROM docker.io/busybox AS sshpiperd
