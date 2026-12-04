@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"crypto/rsa"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"testing"
@@ -620,4 +621,80 @@ func TestPasswordCallbackPropagatesKnownHostsError(t *testing.T) {
 	if _, err := p.PasswordCallback(conn, []byte("secret")); err == nil || !errors.Is(err, expErr) {
 		t.Fatalf("expected known hosts error propagation, got %v", err)
 	}
+}
+
+// fakeUnknownKey returns a key in SSH wire format whose type golang.org/x/crypto
+// does not implement, as sshpiperd forwards for ssh-mldsa44-ed25519.
+func fakeUnknownKey(t *testing.T, keyType string) []byte {
+	t.Helper()
+	raw := make([]byte, 1344)
+	if _, err := rand.Read(raw); err != nil {
+		t.Fatal(err)
+	}
+	return ssh.Marshal(struct {
+		Type string
+		Key  []byte
+	}{keyType, raw})
+}
+
+func authorizedLine(keyType string, blob []byte) string {
+	return keyType + " " + base64.StdEncoding.EncodeToString(blob) + " comment\n"
+}
+
+func TestPublicKeyCallbackUnknownKeyType(t *testing.T) {
+	const keyType = "ssh-mldsa44-ed25519"
+	conn := testConn{user: "alice", id: "pub-id"}
+	mldsa := fakeUnknownKey(t, keyType)
+	other := fakeUnknownKey(t, keyType)
+
+	rsaPub, err := ssh.NewPublicKey(&mustRSAKey(t).PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	authorized := authorizedLine(keyType, other) +
+		"# comment\n" +
+		`from="127.0.0.1",command="echo a b" ` + authorizedLine(keyType, mldsa) +
+		string(ssh.MarshalAuthorizedKey(rsaPub)) +
+		"not a key\n" +
+		authorizedLine(keyType, other)
+
+	newPlugin := func() *SkelPlugin {
+		from := &publicKeyFrom{
+			to:         &privateKeyTo{host: "example.com:22", priv: []byte("k")},
+			authorized: []byte(authorized),
+		}
+		return NewSkelPlugin(func(conn libplugin.ConnMetadata) ([]SkelPipe, error) {
+			return []SkelPipe{testPipe{froms: []SkelPipeFrom{from}}}, nil
+		})
+	}
+
+	for name, key := range map[string][]byte{
+		"unknown type with options": mldsa,
+		"known type after unknown":  rsaPub.Marshal(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := newPlugin().PublicKeyCallback(conn, key); err != nil {
+				t.Fatalf("expected key to be authorized: %v", err)
+			}
+		})
+	}
+
+	t.Run("unlisted unknown key", func(t *testing.T) {
+		if _, err := newPlugin().PublicKeyCallback(conn, fakeUnknownKey(t, keyType)); err == nil {
+			t.Fatal("expected unlisted key to be rejected")
+		}
+	})
+
+	t.Run("unknown certificate", func(t *testing.T) {
+		cert := fakeUnknownKey(t, keyType+"-cert")
+		authorized := authorizedLine(keyType+"-cert", cert)
+		from := &publicKeyFrom{to: &privateKeyTo{host: "example.com:22"}, authorized: []byte(authorized)}
+		p := NewSkelPlugin(func(conn libplugin.ConnMetadata) ([]SkelPipe, error) {
+			return []SkelPipe{testPipe{froms: []SkelPipeFrom{from}}}, nil
+		})
+		if _, err := p.PublicKeyCallback(conn, cert); err == nil {
+			t.Fatal("expected unverifiable certificate to be rejected")
+		}
+	})
 }

@@ -2,6 +2,7 @@ package e2e_test
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -138,22 +139,64 @@ func TestMLDSA44Ed25519WrapOldSshd(t *testing.T) {
 		t.Fatalf("no host keys scanned: %s", scan)
 	}
 
+	// The client's ssh-mldsa44-ed25519 key, and one that is not enrolled.
+	clientKey := filepath.Join(dir, "id_mldsa44_ed25519")
+	otherKey := filepath.Join(dir, "other_mldsa44_ed25519")
+	for _, key := range []string{clientKey, otherKey} {
+		if err := runCmdAndWait(openssh106Keyg, "-q", "-t", "mldsa44-ed25519", "-N", "", "-f", key); err != nil {
+			t.Fatalf("failed to generate client key: %v", err)
+		}
+	}
+
+	// /oldsshd/.ssh is the old sshd user's ~/.ssh (/config/.ssh in host-password-old).
+	authorizedKeys := "/oldsshd/.ssh/authorized_keys"
+	if err := os.WriteFile(authorizedKeys, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// The address the old sshd sees, to exercise the mapping key's from= restriction.
+	probe, err := net.Dial("udp", "host-password-old:2222")
+	if err != nil {
+		t.Fatal(err)
+	}
+	localIP := probe.LocalAddr().(*net.UDPAddr).IP.String()
+	probe.Close()
+
 	piperaddr, piperport := nextAvailablePiperAddress()
 	stateDir := filepath.Join(dir, "state")
 	for k, v := range map[string]string{
-		"SSHPIPERD":      "/sshpiperd/sshpiperd",
-		"PLUGIN_DIR":     "/sshpiperd/plugins",
-		"LISTEN_ADDRESS": "127.0.0.1",
-		"LISTEN_PORT":    piperport,
-		"SSHD_HOST":      "host-password-old",
-		"SSHD_PORT":      "2222",
-		"SSHD_HOSTKEYS":  filepath.Join(keysDir, "*.pub"),
-		"STATE_DIR":      stateDir,
+		"SSHPIPERD":        "/sshpiperd/sshpiperd",
+		"PLUGIN_DIR":       "/sshpiperd/plugins",
+		"LISTEN_ADDRESS":   "127.0.0.1",
+		"LISTEN_PORT":      piperport,
+		"SSHD_HOST":        "host-password-old",
+		"SSHD_PORT":        "2222",
+		"SSHD_HOSTKEYS":    filepath.Join(keysDir, "*.pub"),
+		"STATE_DIR":        stateDir,
+		"USERS":            "user:/oldsshd",
+		"MAPPING_KEY_FROM": localIP,
 	} {
 		t.Setenv(k, v)
 	}
 
-	piper, _, _, err := runCmd("sh", "../examples/mldsa-sshd-wrapper/wrap-sshd.sh")
+	const script = "../examples/mldsa-sshd-wrapper/wrap-sshd.sh"
+	if out, err := exec.Command("sh", script, "enroll", "user", clientKey+".pub").CombinedOutput(); err != nil {
+		t.Fatalf("enroll: %v\n%s", err, out)
+	}
+	enrolled, err := os.ReadFile(authorizedKeys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientPub, err := os.ReadFile(clientKey + ".pub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(enrolled), fmt.Sprintf("from=%q ssh-ed25519 ", localIP)) ||
+		!strings.Contains(string(enrolled), strings.TrimSpace(string(clientPub))) {
+		t.Fatalf("enroll did not add the mapping and client keys:\n%s", enrolled)
+	}
+
+	piper, _, _, err := runCmd("sh", script)
 	if err != nil {
 		t.Fatalf("failed to run wrap-sshd.sh: %v", err)
 	}
@@ -173,32 +216,42 @@ func TestMLDSA44Ed25519WrapOldSshd(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	t.Run("openssh-10.6", func(t *testing.T) {
-		randtext := uuid.New().String()
-		targetfie := uuid.New().String()
-
-		c, stdin, stdout, err := runCmd(openssh106,
+	sshWithKey := func(key, command string) ([]byte, error) {
+		return exec.Command(openssh106,
 			"-v",
+			"-i", key,
+			"-o", "IdentitiesOnly=yes",
+			"-o", "BatchMode=yes",
 			"-o", "StrictHostKeyChecking=yes",
 			"-o", "UserKnownHostsFile="+knownHosts,
-			"-o", "RequestTTY=yes",
 			"-p", piperport,
 			"-l", "user",
 			"127.0.0.1",
-			fmt.Sprintf(`sh -c "echo -n %v > /shared/%v"`, randtext, targetfie),
-		)
+			command,
+		).CombinedOutput()
+	}
+
+	t.Run("openssh-10.6-mldsa-key", func(t *testing.T) {
+		randtext := uuid.New().String()
+		targetfie := uuid.New().String()
+
+		out, err := sshWithKey(clientKey, fmt.Sprintf(`sh -c "echo -n %v > /shared/%v"`, randtext, targetfie))
 		if err != nil {
-			t.Fatalf("failed to run %v: %v", openssh106, err)
+			t.Fatalf("ssh with enrolled key: %v\n%s", err, out)
 		}
-		defer killCmd(c)
-
-		enterPassword(stdin, stdout, "pass")
-
-		time.Sleep(time.Second) // wait for file flush
+		if !strings.Contains(string(out), "Server accepts key: "+clientKey+" MLDSA44-ED25519") {
+			t.Fatalf("not authenticated with the ssh-mldsa44-ed25519 key:\n%s", out)
+		}
 
 		checkSharedFileContent(t, targetfie, randtext)
 	})
 
+	t.Run("unenrolled-mldsa-key-rejected", func(t *testing.T) {
+		out, err := sshWithKey(otherKey, "true")
+		if err == nil || !strings.Contains(string(out), "Permission denied") {
+			t.Fatalf("expected the unenrolled key to be rejected, err=%v output=%s", err, out)
+		}
+	})
 	t.Run("openssh-9.8-rejected", func(t *testing.T) {
 		out, err := exec.Command("ssh-9.8p1",
 			"-o", "BatchMode=yes",

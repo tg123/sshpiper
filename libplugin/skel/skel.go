@@ -1,10 +1,13 @@
 package skel
 
 import (
+	"bytes"
 	"crypto/subtle"
+	"encoding/base64"
 	"fmt"
 	"net"
 	"strconv"
+	"strings"
 
 	"github.com/tg123/sshpiper/libplugin"
 	"golang.org/x/crypto/ssh"
@@ -156,7 +159,14 @@ func (p *SkelPlugin) PasswordCallback(conn libplugin.ConnMetadata, password []by
 func (p *SkelPlugin) PublicKeyCallback(conn libplugin.ConnMetadata, publicKey []byte) (*libplugin.Upstream, error) {
 	pubKey, err := ssh.ParsePublicKey(publicKey)
 	if err != nil {
-		return nil, err
+		// sshpiperd may accept key types that golang.org/x/crypto does not
+		// implement yet, e.g. ssh-mldsa44-ed25519, after verifying the
+		// client's signature itself. Such keys can still be matched by their
+		// raw encoding, but certificates cannot be validated here.
+		if keyType, ok := wireKeyType(publicKey); !ok || strings.Contains(keyType, "-cert") {
+			return nil, err
+		}
+		pubKey = nil
 	}
 
 	pkcert, isCert := pubKey.(*ssh.Certificate)
@@ -201,23 +211,12 @@ func (p *SkelPlugin) PublicKeyCallback(conn libplugin.ConnMetadata, publicKey []
 				}
 			}
 		} else {
-			rest, err := fromPubKey.AuthorizedKeys(conn)
+			authorizedKeys, err := fromPubKey.AuthorizedKeys(conn)
 			if err != nil {
 				return false, err
 			}
 
-			var authedPubkey ssh.PublicKey
-			for len(rest) > 0 {
-				authedPubkey, _, _, rest, err = ssh.ParseAuthorizedKey(rest)
-				if err != nil {
-					return false, err
-				}
-
-				if subtle.ConstantTimeCompare(authedPubkey.Marshal(), publicKey) == 1 {
-					verified = true
-					break
-				}
-			}
+			verified = authorizedKeysContain(authorizedKeys, publicKey)
 		}
 
 		return verified, nil
@@ -281,4 +280,54 @@ func (p *SkelPlugin) createUpstream(conn libplugin.ConnMetadata, to SkelPipeTo, 
 	}
 
 	return u, err
+}
+
+// authorizedKeysContain reports whether publicKey, in SSH wire format, is
+// listed in authorizedKeys. Lines whose key type golang.org/x/crypto cannot
+// parse, such as ssh-mldsa44-ed25519, are compared by their raw encoding, and
+// malformed lines are skipped like OpenSSH does.
+func authorizedKeysContain(authorizedKeys, publicKey []byte) bool {
+	for _, line := range bytes.Split(authorizedKeys, []byte("\n")) {
+		line = bytes.TrimSpace(line)
+		if len(line) == 0 || line[0] == '#' {
+			continue
+		}
+
+		if key, _, _, _, err := ssh.ParseAuthorizedKey(line); err == nil {
+			if subtle.ConstantTimeCompare(key.Marshal(), publicKey) == 1 {
+				return true
+			}
+			continue
+		}
+
+		// Unknown key type: find a "<type> <base64 blob>" pair whose blob
+		// encodes the same type, which skips any leading options.
+		fields := strings.Fields(string(line))
+		for i := 0; i+1 < len(fields); i++ {
+			blob, err := base64.StdEncoding.DecodeString(fields[i+1])
+			if err != nil {
+				continue
+			}
+			if keyType, ok := wireKeyType(blob); ok && keyType == fields[i] {
+				if subtle.ConstantTimeCompare(blob, publicKey) == 1 {
+					return true
+				}
+				break
+			}
+		}
+	}
+
+	return false
+}
+
+// wireKeyType returns the key type name that prefixes an SSH wire format key.
+func wireKeyType(blob []byte) (string, bool) {
+	var w struct {
+		Type string
+		Rest []byte `ssh:"rest"`
+	}
+	if err := ssh.Unmarshal(blob, &w); err != nil || w.Type == "" {
+		return "", false
+	}
+	return w.Type, true
 }
