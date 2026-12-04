@@ -23,6 +23,7 @@ sudo snap restart sshpiperd
  * `sshpiperd.server-key` server key files, support wildcard
  * `sshpiperd.server-key-data` server key in base64 format, server-key, server-key-generate-mode will be ignored if set
  * `sshpiperd.server-key-generate-mode` server key generate mode, one of: disable, notexist, always. generated key will be written to `server-key` if  * notexist or always
+ * `sshpiperd.server-key-generate-type` type of the generated server key, one of: ed25519, ssh-mldsa44-ed25519 (post-quantum hybrid, OpenSSH 10.6+ clients)
  * `sshpiperd.login-grace-time` sshpiperd forcibly close the connection after this time if the pipe has not successfully established
  * `sshpiperd.log-level` log level, one of: trace, debug, info, warn, error, fatal, panic
  * `sshpiperd.typescript-log-dir` create typescript format screen recording and save into the directory see https://linux.die.net/man/1/script
@@ -33,7 +34,6 @@ sudo snap restart sshpiperd
 ### workingdir plugin
 
  * `workingdir.root path` to root working directory
- * `workingdir.allow-baduser-name` allow bad username
  * `workingdir.no-check-perm` disable 0400 checking
  * `workingdir.strict-hostkey` upstream host public key must be in known_hosts file, otherwise drop the connection
  * `workingdir.no-password-auth` disable password authentication and only use public key authentication

@@ -771,3 +771,51 @@ func mustReadFile(t *testing.T, path string) []byte {
 
 	return data
 }
+
+func TestLoadHostKeysGenerateType(t *testing.T) {
+	for _, tc := range []struct {
+		keyType  string
+		wantType string
+	}{
+		{"", ssh.KeyAlgoED25519},
+		{"ed25519", ssh.KeyAlgoED25519},
+		{ssh.KeyAlgoMLDSA44Ed25519, ssh.KeyAlgoMLDSA44Ed25519},
+	} {
+		t.Run(tc.keyType, func(t *testing.T) {
+			keyPath := filepath.Join(t.TempDir(), "generated_key")
+			ctx := newTestCLIContext(t, map[string]string{
+				"server-key-data":          "",
+				"server-cert":              "",
+				"server-cert-data":         "",
+				"server-key":               keyPath,
+				"server-key-generate-mode": "notexist",
+				"server-key-generate-type": tc.keyType,
+			})
+
+			signers, err := loadHostKeys(ctx)
+			if err != nil {
+				t.Fatalf("loadHostKeys: %v", err)
+			}
+			if len(signers) != 1 || signers[0].PublicKey().Type() != tc.wantType {
+				t.Fatalf("generated signers %v, want one %s key", signers, tc.wantType)
+			}
+
+			// The generated file must load again, e.g. after a restart.
+			if _, err := ssh.ParsePrivateKey(mustReadFile(t, keyPath)); err != nil {
+				t.Fatalf("reparse generated key: %v", err)
+			}
+		})
+	}
+
+	ctx := newTestCLIContext(t, map[string]string{
+		"server-key-data":          "",
+		"server-cert":              "",
+		"server-cert-data":         "",
+		"server-key":               filepath.Join(t.TempDir(), "generated_key"),
+		"server-key-generate-mode": "notexist",
+		"server-key-generate-type": "dsa",
+	})
+	if _, err := loadHostKeys(ctx); err == nil || !strings.Contains(err.Error(), "unknown server-key-generate-type") {
+		t.Fatalf("expected unknown type error, got %v", err)
+	}
+}

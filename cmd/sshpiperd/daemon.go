@@ -59,8 +59,17 @@ type daemon struct {
 	adminRegistry *admin.Registry
 }
 
-func generateSshKey(keyfile string) error {
-	_, privateKey, err := ed25519.GenerateKey(rand.Reader)
+func generateSshKey(keyfile, keyType string) error {
+	var privateKey any
+	var err error
+	switch keyType {
+	case "", "ed25519":
+		_, privateKey, err = ed25519.GenerateKey(rand.Reader)
+	case ssh.KeyAlgoMLDSA44Ed25519:
+		privateKey, err = ssh.GenerateMLDSA44Ed25519Key(rand.Reader)
+	default:
+		return fmt.Errorf("unknown server-key-generate-type %v", keyType)
+	}
 	if err != nil {
 		return err
 	}
@@ -220,7 +229,7 @@ func loadHostKeys(ctx *cli.Context) ([]ssh.Signer, error) {
 
 	if generate {
 		slog.Info("generating host key", "keyfile", keyfile)
-		if err := generateSshKey(keyfile); err != nil {
+		if err := generateSshKey(keyfile, ctx.String("server-key-generate-type")); err != nil {
 			return nil, err
 		}
 

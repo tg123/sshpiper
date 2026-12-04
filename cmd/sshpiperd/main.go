@@ -163,6 +163,12 @@ func main() {
 				Value:   "disable",
 				EnvVars: []string{"SSHPIPERD_SERVER_KEY_GENERATE_MODE"},
 			},
+			&cli.StringFlag{
+				Name:    "server-key-generate-type",
+				Usage:   "type of the generated server key, one of: ed25519, ssh-mldsa44-ed25519 (post-quantum hybrid, OpenSSH 10.6+ clients)",
+				Value:   "ed25519",
+				EnvVars: []string{"SSHPIPERD_SERVER_KEY_GENERATE_TYPE"},
+			},
 			&cli.DurationFlag{
 				Name:    "login-grace-time",
 				Value:   30 * time.Second,

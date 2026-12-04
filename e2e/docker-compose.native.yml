@@ -2,3 +2,12 @@ services:
   host-password:
     ports:
       - "127.0.0.1::2222"
+
+  # OpenSSH >= 10.6 with only ssh-mldsa44-ed25519 host and user keys.
+  host-mldsa:
+    image: farmer1992/openssh-static:V_10_6_P2
+    entrypoint: ["/bin/sh", "/mldsa/entrypoint.sh"]
+    volumes:
+      - ./sshdconfig/mldsa:/mldsa:ro
+    ports:
+      - "127.0.0.1::2222"
