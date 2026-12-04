@@ -201,8 +201,14 @@ async fn run(config: Arc<Config>) -> Result<()> {
                                 upstream_user: session.upstream_user.clone(), upstream_addr: session.upstream_addr.clone(), started_at: timestamp(), streamable: false,
                             });
                             registry.insert(live.clone());
-                            notices(&plugins, &meta, None).await;
-                            let result = relay::relay(session, config, root, live.clone()).await;
+                            let result = tokio::select! {
+                                biased;
+                                _ = live.cancel.cancelled() => {
+                                    drop(session);
+                                    Ok(())
+                                }
+                                _ = notices(&plugins, &meta, None) => relay::relay(session, config, root, live.clone()).await,
+                            };
                             live.cancel.cancel();
                             registry.remove(&meta.uniq_id);
                             let message = result.as_ref().err().map(ToString::to_string).unwrap_or_else(|| "session closed".into());

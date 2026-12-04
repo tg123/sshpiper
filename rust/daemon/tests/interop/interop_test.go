@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/tg123/sshpiper/libadmin"
+	"github.com/tg123/sshpiper/libplugin"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -102,12 +103,8 @@ func startDaemon(t testing.TB, command *exec.Cmd, address string) *lockedBuffer 
 	}
 }
 
-func TestRustDaemonUnchangedFixedPlugin(t *testing.T) {
-	daemon := os.Getenv("SSHPIPERD_RUST_DAEMON")
-	plugin := os.Getenv("SSHPIPERD_RUST_FIXED_PLUGIN")
-	if daemon == "" || plugin == "" {
-		t.Fatal("SSHPIPERD_RUST_DAEMON and SSHPIPERD_RUST_FIXED_PLUGIN must name built binaries")
-	}
+func daemonHostKey(t *testing.T) (ssh.Signer, string) {
+	t.Helper()
 	_, private, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -116,6 +113,24 @@ func TestRustDaemonUnchangedFixedPlugin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	hostKey, err := x509.MarshalPKCS8PrivateKey(private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPath := filepath.Join(t.TempDir(), "host-key")
+	if err := os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: hostKey}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return key, keyPath
+}
+
+func TestRustDaemonUnchangedFixedPlugin(t *testing.T) {
+	daemon := os.Getenv("SSHPIPERD_RUST_DAEMON")
+	plugin := os.Getenv("SSHPIPERD_RUST_FIXED_PLUGIN")
+	if daemon == "" || plugin == "" {
+		t.Fatal("SSHPIPERD_RUST_DAEMON and SSHPIPERD_RUST_FIXED_PLUGIN must name built binaries")
+	}
+	key, keyPath := daemonHostKey(t)
 	server := &ssh.ServerConfig{
 		PasswordCallback: func(meta ssh.ConnMetadata, password []byte) (*ssh.Permissions, error) {
 			if meta.User() != "testuser" || string(password) != "correct-password" {
@@ -189,14 +204,6 @@ func TestRustDaemonUnchangedFixedPlugin(t *testing.T) {
 		}
 	}()
 	temp := t.TempDir()
-	hostKey, err := x509.MarshalPKCS8PrivateKey(private)
-	if err != nil {
-		t.Fatal(err)
-	}
-	keyPath := filepath.Join(temp, "host-key")
-	if err := os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: hostKey}), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	address, adminAddress := freeAddress(t), freeAddress(t)
 	_, port, _ := net.SplitHostPort(address)
 	_, adminPort, _ := net.SplitHostPort(adminAddress)
@@ -305,5 +312,97 @@ func TestRustDaemonUnchangedFixedPlugin(t *testing.T) {
 	recording, err := os.ReadFile(casts[0])
 	if err != nil || !bytes.Contains(recording, []byte("rust-daemon:injected")) {
 		t.Fatalf("recording missing session output: err=%v data=%s", err, recording)
+	}
+}
+
+func TestRustDaemonKillDuringStartNotice(t *testing.T) {
+	key, keyPath := daemonHostKey(t)
+	server := &ssh.ServerConfig{NoClientAuth: true}
+	server.AddHostKey(key)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	upstreamClosed := make(chan struct{})
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		upstream, _, _, err := ssh.NewServerConn(conn, server)
+		if err == nil {
+			upstream.Wait()
+			close(upstreamClosed)
+		}
+	}()
+
+	// Neither lifecycle callback should have to return for the kill to take effect.
+	started, ended, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	defer close(release)
+	plugin := servePlugin(t, libplugin.SshPiperPluginConfig{
+		NoClientAuthCallback: func(libplugin.ConnMetadata) (*libplugin.Upstream, error) {
+			return &libplugin.Upstream{Uri: "tcp://" + listener.Addr().String()}, nil
+		},
+		PipeStartCallback: func(libplugin.ConnMetadata) {
+			close(started)
+			<-release
+		},
+		PipeErrorCallback: func(libplugin.ConnMetadata, error) {
+			close(ended)
+			<-release
+		},
+	})
+	address, adminAddress := freeAddress(t), freeAddress(t)
+	_, port, _ := net.SplitHostPort(address)
+	_, adminPort, _ := net.SplitHostPort(adminAddress)
+	args := append([]string{
+		"--address", "127.0.0.1", "--port", port, "--server-key", keyPath,
+		"--login-grace-time", "10s", "--admin-grpc-port", adminPort, "--admin-grpc-insecure",
+	}, plugin...)
+	startDaemon(t, exec.Command(os.Getenv("SSHPIPERD_RUST_DAEMON"), args...), address)
+	client, err := ssh.Dial("tcp", address, &ssh.ClientConfig{
+		User: "testuser", HostKeyCallback: ssh.FixedHostKey(key.PublicKey()), Timeout: 10 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	downstreamClosed := make(chan struct{})
+	go func() {
+		client.Wait()
+		close(downstreamClosed)
+	}()
+	admin, err := libadmin.NewClient(adminAddress, libadmin.DialOptions{Insecure: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	wait := func(signal <-chan struct{}, description string) {
+		t.Helper()
+		select {
+		case <-signal:
+		case <-ctx.Done():
+			t.Fatalf("timed out waiting for %s", description)
+		}
+	}
+	wait(started, "PipeStartNotice")
+	sessions, err := admin.ListSessions(ctx)
+	if err != nil || len(sessions) != 1 {
+		t.Fatalf("admin sessions during PipeStartNotice: count=%d err=%v", len(sessions), err)
+	}
+	killed, err := admin.KillSession(ctx, sessions[0].Id)
+	if err != nil || !killed {
+		t.Fatalf("kill session: killed=%v err=%v", killed, err)
+	}
+	wait(downstreamClosed, "downstream disconnect")
+	wait(upstreamClosed, "upstream disconnect")
+	wait(ended, "PipeErrorNotice")
+	sessions, err = admin.ListSessions(ctx)
+	if err != nil || len(sessions) != 0 {
+		t.Fatalf("admin sessions after kill: count=%d err=%v", len(sessions), err)
 	}
 }
