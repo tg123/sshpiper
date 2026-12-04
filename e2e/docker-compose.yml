@@ -31,6 +31,7 @@ services:
       - LOG_STDOUT=true
     volumes:
       - shared:/shared
+      - oldsshd_ssh:/config/.ssh/
     networks:
       - default
       - netdistract      
@@ -129,6 +130,7 @@ services:
       - ..:/src
       - shared:/shared
       - publickey_authorized_keys:/publickey_authorized_keys
+      - oldsshd_ssh:/oldsshd/.ssh
       - /var/run/docker.sock:/var/run/docker.sock
       - kubeconfig:/root/.kube:ro
     command: ["./e2eentry.sh"]
@@ -156,6 +158,8 @@ volumes:
       device: tmpfs
 
   publickey_authorized_keys:
+
+  oldsshd_ssh:
 
   kubeconfig:
 

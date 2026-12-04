@@ -62,6 +62,8 @@ FROM build-${EXTERNAL} AS selected-daemon
 FROM selected-daemon AS testrunner
 COPY --from=farmer1992/openssh-static:V_9_8_P1 /usr/bin/ssh /usr/bin/ssh-9.8p1
 COPY --from=farmer1992/openssh-static:V_8_0_P1 /usr/bin/ssh /usr/bin/ssh-8.0p1
+COPY --from=farmer1992/openssh-static:V_10_6_P2 /usr/bin/ssh /usr/bin/ssh-10.6p2
+COPY --from=farmer1992/openssh-static:V_10_6_P2 /usr/bin/ssh-keygen /usr/bin/ssh-keygen-10.6p2
 
 FROM docker.io/alpine:3 AS init
 RUN apk add --no-cache tini-static

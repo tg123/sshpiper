@@ -1,0 +1,9 @@
+Port 2222
+HostKey /etc/ssh/ssh_host_mldsa44_ed25519_key
+HostKeyAlgorithms ssh-mldsa44-ed25519
+PubkeyAcceptedAlgorithms ssh-mldsa44-ed25519
+AuthenticationMethods publickey
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PerSourcePenalties no
+LogLevel VERBOSE

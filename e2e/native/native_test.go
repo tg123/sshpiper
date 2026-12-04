@@ -27,11 +27,13 @@ import (
 const waitTimeout = 15 * time.Second
 
 type nativeSuite struct {
-	daemon   string
-	keyPath  string
-	signer   ssh.Signer
-	upstream string
-	plugins  map[string]string
+	daemon        string
+	keyPath       string
+	signer        ssh.Signer
+	upstream      string
+	mldsaUpstream string
+	mldsaFixtures string
+	plugins       map[string]string
 }
 
 func testNativeE2E(t *testing.T, lifecycle func(*testing.T, *nativeSuite)) {
@@ -150,7 +152,15 @@ func testNativeE2E(t *testing.T, lifecycle func(*testing.T, *nativeSuite)) {
 		t.Fatal(err)
 	}
 
-	suite := &nativeSuite{daemon: daemon, keyPath: keyPath, signer: signer, upstream: composeUpstream(t), plugins: plugins}
+	suite := &nativeSuite{
+		daemon:        daemon,
+		keyPath:       keyPath,
+		signer:        signer,
+		upstream:      composeUpstream(t, "SSHPIPERD_E2E_UPSTREAM"),
+		mldsaUpstream: composeUpstream(t, "SSHPIPERD_E2E_MLDSA_UPSTREAM"),
+		mldsaFixtures: filepath.Join(root, "e2e", "sshdconfig", "mldsa"),
+		plugins:       plugins,
+	}
 	for _, name := range order {
 		t.Run(name, func(t *testing.T) { scenarios[name](t, suite) })
 	}
@@ -289,14 +299,14 @@ func dialPiperAs(t *testing.T, address string, signer ssh.Signer, user string, a
 	return client, nil
 }
 
-func composeUpstream(t *testing.T) string {
+func composeUpstream(t *testing.T, env string) string {
 	t.Helper()
-	address := os.Getenv("SSHPIPERD_E2E_UPSTREAM")
+	address := os.Getenv(env)
 	if address == "" {
-		t.Fatal("SSHPIPERD_E2E_UPSTREAM is required; run e2e/windows/run.ps1 or e2e/macos/run.sh to start the Compose SSH server")
+		t.Fatal(env + " is required; run e2e/windows/run.ps1 or e2e/macos/run.sh to start the Compose SSH servers")
 	}
 	if _, _, err := net.SplitHostPort(address); err != nil {
-		t.Fatalf("invalid SSHPIPERD_E2E_UPSTREAM: %v", err)
+		t.Fatalf("invalid %s: %v", env, err)
 	}
 	waitFor(t, "Compose OpenSSH server at "+address, func() bool {
 		conn, err := net.DialTimeout("tcp", address, time.Second)

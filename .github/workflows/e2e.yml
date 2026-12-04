@@ -33,6 +33,9 @@ jobs:
     - name: Verify container init and plugin descendant reaping
       run: bash e2e/container-init.sh sshpiper-test-image
 
+    - name: Verify mldsa-sshd-wrapper example
+      run: sh examples/mldsa-sshd-wrapper/verify.sh
+
   windows:
     name: Windows E2E
     runs-on: windows-latest
