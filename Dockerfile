@@ -1,3 +1,30 @@
+ARG EXTERNAL=0
+
+FROM docker.io/rust:1-alpine AS rust-builder
+ARG VER=devel
+RUN apk add --no-cache build-base protobuf
+ENV PROTOC=/usr/bin/protoc
+WORKDIR /src
+COPY rust/ rust/
+COPY libplugin/plugin.proto libplugin/plugin.proto
+COPY libplugin/connovergrpc/connovergrpc.proto libplugin/connovergrpc/connovergrpc.proto
+COPY libadmin/admin.proto libadmin/admin.proto
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/src/rust/target \
+    <<HEREDOC
+    set -eu
+    target=$(rustc -vV | sed -n 's/^host: //p')
+    SSHPIPERD_VERSION="${VER}" RUSTFLAGS="-C target-feature=+crt-static" \
+      cargo build --locked --release --target "$target" --manifest-path rust/Cargo.toml --bin sshpiperd
+    binary="rust/target/$target/release/sshpiperd"
+    headers=$(readelf -lWd "$binary")
+    if printf '%s\n' "$headers" | grep -Eq 'INTERP|\(NEEDED\)'; then
+      echo "Linux daemon must not require a dynamic loader or shared libraries" >&2
+      exit 1
+    fi
+    mkdir /out && cp "$binary" /out/sshpiperd
+HEREDOC
+
 FROM docker.io/node:24-bookworm-slim AS web-builder
 WORKDIR /web
 COPY cmd/sshpiperd-webadmin/internal/httpapi/web/package.json cmd/sshpiperd-webadmin/internal/httpapi/web/package-lock.json ./
@@ -6,10 +33,9 @@ COPY cmd/sshpiperd-webadmin/internal/httpapi/web/ ./
 RUN npm run build
 
 
-FROM docker.io/golang:1.27-bookworm AS builder
+FROM docker.io/golang:1.27-bookworm AS build-0
 ARG VER=devel
 ARG BUILDTAGS
-ARG EXTERNAL=0
 ENV CGO_ENABLED=0
 WORKDIR /src
 
@@ -21,34 +47,37 @@ RUN \
     # Create directories required for `cp` / `go build -o`:
     mkdir -p /sshpiperd/plugins
 
-    if [ "${EXTERNAL}" = "1" ]; then
-      cp sshpiperd /sshpiperd
-      cp -r plugins /sshpiperd
-      # sshpiperd-webadmin is only built for the "full" image; copy it if
-      # present so the slim image is unchanged.
-      if [ -f sshpiperd-webadmin ]; then
-        cp sshpiperd-webadmin /sshpiperd
-      fi
-      # sshpiperd-admin is the CLI counterpart to sshpiperd-webadmin and
-      # is also "full"-only; copy it when goreleaser produced it.
-      if [ -f sshpiperd-admin ]; then
-        cp sshpiperd-admin /sshpiperd
-      fi
-    else
-      go build -o /sshpiperd/sshpiperd-admin -ldflags "-X main.mainver=${VER}" ./cmd/sshpiperd-admin
-      go build -o /sshpiperd/sshpiperd-webadmin -ldflags "-X main.mainver=${VER}" ./cmd/sshpiperd-webadmin
-      (cd cmd/sshpiperd && go build -o /sshpiperd/sshpiperd -ldflags "-X main.mainver=${VER}" .)
-      go build -o /sshpiperd/plugins -tags "${BUILDTAGS}" ./plugin/... ./e2e/testplugin/...
-    fi
+    go build -o /sshpiperd/sshpiperd-admin -ldflags "-X main.mainver=${VER}" ./cmd/sshpiperd-admin
+    go build -o /sshpiperd/sshpiperd-webadmin -ldflags "-X main.mainver=${VER}" ./cmd/sshpiperd-webadmin
+    go build -o /sshpiperd/plugins -tags "${BUILDTAGS}" ./plugin/... ./e2e/testplugin/...
+HEREDOC
+COPY --from=rust-builder /out/sshpiperd /sshpiperd/sshpiperd
+
+FROM docker.io/busybox AS build-1
+ARG TARGETARCH
+WORKDIR /prebuilt
+COPY . .
+RUN <<HEREDOC
+    set -eu
+    mkdir -p /sshpiperd
+    cp "native/linux_${TARGETARCH}/sshpiperd" /sshpiperd/sshpiperd
+    chmod 755 /sshpiperd/sshpiperd
+    cp -r plugins /sshpiperd/
+    for binary in sshpiperd-webadmin sshpiperd-admin; do
+      if [ -f "$binary" ]; then cp "$binary" /sshpiperd/; fi
+    done
 HEREDOC
 
+FROM build-${EXTERNAL} AS selected-daemon
 
-FROM builder AS testrunner
+FROM selected-daemon AS testrunner
 COPY --from=farmer1992/openssh-static:V_9_8_P1 /usr/bin/ssh /usr/bin/ssh-9.8p1
 COPY --from=farmer1992/openssh-static:V_8_0_P1 /usr/bin/ssh /usr/bin/ssh-8.0p1
 COPY --from=farmer1992/openssh-static:V_10_6_P2 /usr/bin/ssh /usr/bin/ssh-10.6p2
 COPY --from=farmer1992/openssh-static:V_10_6_P2 /usr/bin/ssh-keygen /usr/bin/ssh-keygen-10.6p2
 
+FROM docker.io/alpine:3 AS init
+RUN apk add --no-cache tini-static
 
 FROM docker.io/busybox AS sshpiperd
 ARG USERID=1000
@@ -62,11 +91,12 @@ RUN <<HEREDOC
   mkdir /etc/ssh/
   chown -R "${USERID}:${GROUPID}" /etc/ssh/
 HEREDOC
-COPY --from=builder --chown=${USERID} /sshpiperd/ /sshpiperd
+COPY --from=selected-daemon --chown=${USERID} /sshpiperd/ /sshpiperd
+COPY --from=init /sbin/tini-static /sbin/tini
 
 # Runtime setup:
 ENV SSHPIPERD_SERVER_KEY_GENERATE_MODE=notexist PLUGIN=workingdir
-ENTRYPOINT ["/sshpiperd/sshpiperd"]
+ENTRYPOINT ["/sbin/tini", "--", "/sshpiperd/sshpiperd"]
 
 USER ${USERID}:${GROUPID}
 EXPOSE 2222
