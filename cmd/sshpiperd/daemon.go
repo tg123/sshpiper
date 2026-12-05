@@ -12,6 +12,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -90,15 +91,31 @@ func generateSshKey(keyfile, keyType string, overwrite bool) error {
 		return err
 	}
 	_, err = f.Write(privateKeyBytes)
-	return errors.Join(err, f.Close())
+	if err := errors.Join(err, f.Close()); err != nil {
+		return errors.Join(err, os.Remove(keyfile))
+	}
+	return nil
 }
 
-// A nil policy leaves explicit host keys and certificates untouched.
-func defaultHostKeyAlgos(ctx *cli.Context) (map[string]struct{}, error) {
-	if ctx.String("server-key") != "" || ctx.String("server-key-generate-type") != "" ||
-		ctx.String("server-cert") != "" || ctx.String("server-cert-data") != "" {
-		return nil, nil
+func hostKeyGenerationTypes(value string) ([]string, error) {
+	var types []string
+	if value != "" {
+		for item := range strings.SplitSeq(value, ",") {
+			typ := strings.TrimSpace(item)
+			switch typ {
+			case "ed25519", ssh.KeyAlgoMLDSA44Ed25519:
+				if !slices.Contains(types, typ) {
+					types = append(types, typ)
+				}
+			default:
+				return nil, fmt.Errorf("unknown server-key-generate-type %q", typ)
+			}
+		}
 	}
+	return types, nil
+}
+
+func defaultHostKeyAlgos(ctx *cli.Context) (map[string]struct{}, error) {
 	values := []string{ssh.KeyAlgoMLDSA44Ed25519, ssh.KeyAlgoED25519}
 	if ctx.IsSet("default-host-key-algos") {
 		values = ctx.StringSlice("default-host-key-algos")
@@ -115,10 +132,9 @@ func defaultHostKeyAlgos(ctx *cli.Context) (map[string]struct{}, error) {
 	return allowed, nil
 }
 
-func hostKeyFiles(ctx *cli.Context, defaultPair bool) ([]string, error) {
+func hostKeyFiles(ctx *cli.Context, defaultPair bool, keyTypes []string) ([]string, error) {
 	dir := ctx.String("server-key-dir")
 	pattern := ctx.String("server-key")
-	keyType := ctx.String("server-key-generate-type")
 	mode := ctx.String("server-key-generate-mode")
 	if mode == "" {
 		mode = "disable"
@@ -141,6 +157,10 @@ func hostKeyFiles(ctx *cli.Context, defaultPair bool) ([]string, error) {
 			return nil, err
 		}
 		if mode == "always" || (mode == "notexist" && len(files) == 0) {
+			keyType := "ed25519"
+			if len(keyTypes) == 1 {
+				keyType = keyTypes[0]
+			}
 			slog.Info("generating host key", "keyfile", pattern)
 			if err := generateSshKey(pattern, keyType, mode == "always"); err != nil {
 				return nil, err
@@ -305,11 +325,24 @@ func loadHostKeys(ctx *cli.Context) ([]ssh.Signer, error) {
 		return []ssh.Signer{private}, nil
 	}
 
-	allowed, err := defaultHostKeyAlgos(ctx)
+	keyTypes, err := hostKeyGenerationTypes(ctx.String("server-key-generate-type"))
 	if err != nil {
 		return nil, err
 	}
-	privateKeyFiles, err := hostKeyFiles(ctx, allowed != nil)
+	explicitKeys := ctx.String("server-key") != "" || certPattern != "" || certBase64 != ""
+	if explicitKeys && len(keyTypes) > 1 {
+		return nil, errors.New("multiple --server-key-generate-type values require a managed key directory, not an explicit --server-key or certificate")
+	}
+	// A single explicitly selected type keeps its historical key file and mode.
+	defaultPair := !explicitKeys && len(keyTypes) != 1
+	var allowed map[string]struct{}
+	if defaultPair {
+		allowed, err = defaultHostKeyAlgos(ctx)
+		if err != nil {
+			return nil, err
+		}
+	}
+	privateKeyFiles, err := hostKeyFiles(ctx, defaultPair, keyTypes)
 	if err != nil {
 		return nil, err
 	}

@@ -109,8 +109,11 @@ On first start, `sshpiperd` creates `ssh_host_ed25519_key` and
 It generates only missing keys and reuses existing identities, including the
 Ed25519 key from an older installation. Persist this directory across container
 replacements. For a read-only key directory, use `--server-key-generate-mode disable`.
-Explicit `--server-key`, `--server-key-data`, key type, or certificate settings
-retain their previous behavior.
+To request both types explicitly, set
+`--server-key-generate-type=ed25519,ssh-mldsa44-ed25519` or
+`SSHPIPERD_SERVER_KEY_GENERATE_TYPE=ed25519,ssh-mldsa44-ed25519`.
+An explicit key file takes only one type. Existing single-type, key-file,
+inline-key and certificate configurations keep their previous behavior.
 
 Both host keys are offered on the same port. OpenSSH 9.8 can use Ed25519;
 OpenSSH 10.6 can prefer the hybrid signature with

@@ -175,9 +175,10 @@ func main() {
 				EnvVars:     []string{"SSHPIPERD_SERVER_KEY_GENERATE_MODE"},
 			},
 			&cli.StringFlag{
-				Name:    "server-key-generate-type",
-				Usage:   "generate a single key of this type: ed25519 or ssh-mldsa44-ed25519; an explicit --server-key defaults to ed25519",
-				EnvVars: []string{"SSHPIPERD_SERVER_KEY_GENERATE_TYPE"},
+				Name:        "server-key-generate-type",
+				Usage:       "comma-separated host key types to generate: ed25519, ssh-mldsa44-ed25519; an explicit key file takes one type",
+				DefaultText: "ed25519,ssh-mldsa44-ed25519 for the default keys; ed25519 for an explicit key file",
+				EnvVars:     []string{"SSHPIPERD_SERVER_KEY_GENERATE_TYPE"},
 			},
 			&cli.DurationFlag{
 				Name:    "login-grace-time",

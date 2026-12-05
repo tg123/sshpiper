@@ -821,6 +821,34 @@ func TestLoadHostKeysGenerateType(t *testing.T) {
 	}
 }
 
+func TestGenerateHostKeyTypeList(t *testing.T) {
+	dir := t.TempDir()
+	flags := map[string]string{
+		"server-key-dir":           dir,
+		"server-key-generate-type": "ed25519, " + ssh.KeyAlgoMLDSA44Ed25519,
+	}
+	signers, err := loadHostKeys(newTestCLIContext(t, flags))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for _, signer := range signers {
+		got[signer.PublicKey().Type()] = true
+	}
+	if len(signers) != 2 || !got[ssh.KeyAlgoED25519] || !got[ssh.KeyAlgoMLDSA44Ed25519] {
+		t.Fatalf("explicit type list returned %v", got)
+	}
+
+	flags["server-key"] = filepath.Join(dir, "explicit_key")
+	flags["server-key-generate-mode"] = "notexist"
+	if _, err := loadHostKeys(newTestCLIContext(t, flags)); err == nil || !strings.Contains(err.Error(), "multiple --server-key-generate-type") {
+		t.Fatalf("expected a configuration error for two types at one path, got %v", err)
+	}
+	if _, err := os.Stat(flags["server-key"]); !os.IsNotExist(err) {
+		t.Fatalf("explicit file should not have been created, got %v", err)
+	}
+}
+
 func TestDefaultHostKeys(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "ssh")
 	ctx := newTestCLIContext(t, map[string]string{"server-key-dir": dir})

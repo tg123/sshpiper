@@ -25,7 +25,7 @@ sudo snap restart sshpiperd
  * `sshpiperd.default-host-key-algos` comma-separated default host key algorithms to offer: `ssh-mldsa44-ed25519`, `ssh-ed25519`, or both (default); ignored for explicit keys
  * `sshpiperd.server-key-data` server key in base64 format, server-key, server-key-generate-mode will be ignored if set
  * `sshpiperd.server-key-generate-mode` one of: `disable`, `notexist` (Snap default; creates only missing keys), `always`
- * `sshpiperd.server-key-generate-type` generate a single key of this type: `ed25519` or `ssh-mldsa44-ed25519`
+ * `sshpiperd.server-key-generate-type` comma-separated types to generate. The default is `ed25519,ssh-mldsa44-ed25519` for the managed host keys; an explicit key file takes just one type (default `ed25519`).
  * `sshpiperd.login-grace-time` sshpiperd forcibly close the connection after this time if the pipe has not successfully established
  * `sshpiperd.log-level` log level, one of: trace, debug, info, warn, error, fatal, panic
  * `sshpiperd.typescript-log-dir` create typescript format screen recording and save into the directory see https://linux.die.net/man/1/script
