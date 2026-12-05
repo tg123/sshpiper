@@ -102,6 +102,29 @@ To run Go tests directly against an already-started Compose `host-password` serv
 `SSHPIPERD_E2E_UPSTREAM` to its published `host:port`, then run
 `go test -v -count=1 -tags e2e -timeout 10m ./e2e/native`.
 
+## Default server host keys
+
+On first start, `sshpiperd` creates `ssh_host_ed25519_key` and
+`ssh_host_mldsa44_ed25519_key` in `/etc/ssh` (override with `--server-key-dir`).
+It generates only missing keys and reuses existing identities, including the
+Ed25519 key from an older installation. Persist this directory across container
+replacements. For a read-only key directory, use `--server-key-generate-mode disable`.
+Explicit `--server-key`, `--server-key-data`, key type, or certificate settings
+retain their previous behavior.
+
+Both host keys are offered on the same port. OpenSSH 9.8 can use Ed25519;
+OpenSSH 10.6 can prefer the hybrid signature with
+`HostKeyAlgorithms ^ssh-mldsa44-ed25519` in its client configuration. Client
+preference determines the host signature, independently of the key exchange:
+stock OpenSSH 10.6 already prefers hybrid `mlkem768x25519-sha256` key exchange.
+
+Use `--default-host-key-algos` or `SSHPIPERD_DEFAULT_HOST_KEY_ALGOS` to limit
+which of the two identities the daemon offers. For example,
+`SSHPIPERD_DEFAULT_HOST_KEY_ALGOS=ssh-mldsa44-ed25519` requires the hybrid host
+signature; `ssh-ed25519` offers only the classical signature. Leave it unset
+or use `ssh-mldsa44-ed25519,ssh-ed25519` to allow both. This does not change
+which key files are generated, explicit key configurations, or user authentication.
+
 ## Run simple demo
 
 ### start dummy sshd server
