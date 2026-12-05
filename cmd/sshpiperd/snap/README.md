@@ -20,10 +20,12 @@ sudo snap restart sshpiperd
  * `sshpiperd.plugins` space separated list of plugins, allowed values: `workingdir`, `fixed`, `yaml`, `failtoban`
  * `sshpiperd.address` listening address
  * `sshpiperd.port` listening port
- * `sshpiperd.server-key` server key files, support wildcard
+ * `sshpiperd.server-key` use only these server key files (supports a wildcard)
+ * `sshpiperd.server-key-dir` directory for the default Ed25519 and hybrid ML-DSA/Ed25519 host keys (defaults to `$SNAP_COMMON`)
+ * `sshpiperd.default-host-key-algos` comma-separated default host key algorithms to offer: `ssh-mldsa44-ed25519`, `ssh-ed25519`, or both (default); ignored for explicit keys
  * `sshpiperd.server-key-data` server key in base64 format, server-key, server-key-generate-mode will be ignored if set
- * `sshpiperd.server-key-generate-mode` server key generate mode, one of: disable, notexist, always. generated key will be written to `server-key` if  * notexist or always
- * `sshpiperd.server-key-generate-type` type of the generated server key, one of: ed25519, ssh-mldsa44-ed25519 (post-quantum hybrid, OpenSSH 10.6+ clients)
+ * `sshpiperd.server-key-generate-mode` one of: `disable`, `notexist` (Snap default; creates only missing keys), `always`
+ * `sshpiperd.server-key-generate-type` generate a single key of this type: `ed25519` or `ssh-mldsa44-ed25519`
  * `sshpiperd.login-grace-time` sshpiperd forcibly close the connection after this time if the pipe has not successfully established
  * `sshpiperd.log-level` log level, one of: trace, debug, info, warn, error, fatal, panic
  * `sshpiperd.typescript-log-dir` create typescript format screen recording and save into the directory see https://linux.die.net/man/1/script

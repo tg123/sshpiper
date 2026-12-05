@@ -138,9 +138,20 @@ func main() {
 			&cli.StringFlag{
 				Name:    "server-key",
 				Aliases: []string{"i"},
-				Usage:   "server key files, support wildcard",
-				Value:   "/etc/ssh/ssh_host_ed25519_key",
+				Usage:   "load only these server key files (supports a wildcard), instead of the default host keys",
 				EnvVars: []string{"SSHPIPERD_SERVER_KEY"},
+			},
+			&cli.StringFlag{
+				Name:    "server-key-dir",
+				Value:   "/etc/ssh",
+				Usage:   "directory for the default Ed25519 and hybrid ML-DSA/Ed25519 host keys",
+				EnvVars: []string{"SSHPIPERD_SERVER_KEY_DIR"},
+			},
+			&cli.StringSliceFlag{
+				Name:        "default-host-key-algos",
+				Usage:       "host key algorithms to offer downstream clients when using the default key pair (repeatable or comma-separated)",
+				DefaultText: "ssh-mldsa44-ed25519,ssh-ed25519",
+				EnvVars:     []string{"SSHPIPERD_DEFAULT_HOST_KEY_ALGOS"},
 			},
 			&cli.StringFlag{
 				Name:    "server-key-data",
@@ -158,15 +169,14 @@ func main() {
 				EnvVars: []string{"SSHPIPERD_SERVER_CERT_DATA"},
 			},
 			&cli.StringFlag{
-				Name:    "server-key-generate-mode",
-				Usage:   "server key generate mode, one of: disable, notexist, always. generated key will be written to `server-key` if notexist or always",
-				Value:   "disable",
-				EnvVars: []string{"SSHPIPERD_SERVER_KEY_GENERATE_MODE"},
+				Name:        "server-key-generate-mode",
+				Usage:       "server key generation mode: disable, notexist, or always",
+				DefaultText: "notexist for the default key pair; disable for explicit key or certificate configurations",
+				EnvVars:     []string{"SSHPIPERD_SERVER_KEY_GENERATE_MODE"},
 			},
 			&cli.StringFlag{
 				Name:    "server-key-generate-type",
-				Usage:   "type of the generated server key, one of: ed25519, ssh-mldsa44-ed25519 (post-quantum hybrid, OpenSSH 10.6+ clients)",
-				Value:   "ed25519",
+				Usage:   "generate a single key of this type: ed25519 or ssh-mldsa44-ed25519; an explicit --server-key defaults to ed25519",
 				EnvVars: []string{"SSHPIPERD_SERVER_KEY_GENERATE_TYPE"},
 			},
 			&cli.DurationFlag{
