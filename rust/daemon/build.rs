@@ -19,14 +19,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         config,
         &[
             "../../libplugin/plugin.proto",
+            "../../libplugin/peer.proto",
             "../../libplugin/connovergrpc/connovergrpc.proto",
             "../../libadmin/admin.proto",
             "proto/signer.proto",
         ],
-        &["../..", "proto"],
+        &["../../libplugin", "../..", "proto"],
     )?;
     for file in [
         "../../libplugin/plugin.proto",
+        "../../libplugin/peer.proto",
         "../../libplugin/connovergrpc/connovergrpc.proto",
         "../../libadmin/admin.proto",
         "proto/signer.proto",

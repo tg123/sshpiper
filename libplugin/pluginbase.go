@@ -45,6 +45,9 @@ func (c *ConnMeta) GetMeta(key string) string {
 type KeyboardInteractiveChallenge func(user, instruction string, question string, echo bool) (answer string, err error)
 
 type SshPiperPluginConfig struct {
+	// Peer opts this instance into protocol v2. Nil keeps v1 unchanged.
+	Peer *PeerConfig
+
 	NewConnectionCallback func(conn ConnMetadata) error
 
 	NextAuthMethodsCallback func(conn ConnMetadata) ([]string, error)
@@ -196,6 +199,9 @@ func newFromGrpc(config SshPiperPluginConfig, grpc *grpc.Server, listener net.Li
 	}()
 
 	RegisterSshPiperPluginServer(s.grpc, s)
+	if config.Peer != nil {
+		RegisterPluginV2Server(s.grpc, &peerServer{server: s})
+	}
 
 	if config.CreateConnCallback != nil {
 		connovergrpc.RegisterConnOverGrpcServer(s.grpc, connovergrpc.NewServer(config.CreateConnCallback))
@@ -252,6 +258,13 @@ func (s *server) Logs(req *StartLogRequest, stream SshPiperPlugin_LogsServer) er
 }
 
 func (s *server) ListCallbacks(ctx context.Context, req *ListCallbackRequest) (*ListCallbackResponse, error) {
+	if p := s.config.Peer; p != nil && !p.SupportsV1 {
+		return nil, status.Error(codes.FailedPrecondition, "plugin requires v2 registration")
+	}
+	return &ListCallbackResponse{Callbacks: s.typedCallbacks()}, nil
+}
+
+func (s *server) typedCallbacks() []string {
 	var cb []string
 
 	if s.config.NewConnectionCallback != nil {
@@ -306,9 +319,7 @@ func (s *server) ListCallbacks(ctx context.Context, req *ListCallbackRequest) (*
 		cb = append(cb, "PipeCreateError")
 	}
 
-	return &ListCallbackResponse{
-		Callbacks: cb,
-	}, nil
+	return cb
 }
 
 func (s *server) NewConnection(ctx context.Context, req *NewConnectionRequest) (*NewConnectionResponse, error) {
@@ -396,23 +407,39 @@ func (s *server) KeyboardInteractiveAuth(stream SshPiperPlugin_KeyboardInteracti
 		return status.Errorf(codes.Unimplemented, "method KeyboardInteractiveAuth not implemented")
 	}
 
+	meta, challenge, err := interactiveExchange(stream)
+	if err != nil {
+		return err
+	}
+	upstream, err := s.config.KeyboardInteractiveCallback(meta, challenge)
+	if err != nil {
+		return err
+	}
+	return stream.Send(&KeyboardInteractiveAuthMessage{
+		Message: &KeyboardInteractiveAuthMessage_FinishRequest{
+			FinishRequest: &KeyboardInteractiveFinishRequest{Upstream: upstream},
+		},
+	})
+}
+
+func interactiveExchange(stream SshPiperPlugin_KeyboardInteractiveAuthServer) (*ConnMeta, KeyboardInteractiveChallenge, error) {
 	if err := stream.Send(&KeyboardInteractiveAuthMessage{
 		Message: &KeyboardInteractiveAuthMessage_MetaRequest{},
 	}); err != nil {
-		return err
+		return nil, nil, err
 	}
 
 	metareply, err := stream.Recv()
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 
 	meta := metareply.GetMetaResponse()
-	if meta == nil {
-		return status.Errorf(codes.InvalidArgument, "missing meta")
+	if meta == nil || meta.Meta == nil {
+		return nil, nil, status.Errorf(codes.InvalidArgument, "missing meta")
 	}
 
-	upstream, err := s.config.KeyboardInteractiveCallback(meta.Meta, func(user, instruction string, question string, echo bool) (answer string, err error) {
+	return meta.Meta, func(user, instruction string, question string, echo bool) (answer string, err error) {
 		var questions []*KeyboardInteractivePromptRequest_Question
 		if question != "" {
 			questions = append(questions, &KeyboardInteractivePromptRequest_Question{
@@ -452,22 +479,7 @@ func (s *server) KeyboardInteractiveAuth(stream SshPiperPlugin_KeyboardInteracti
 		}
 
 		return userInput.Answers[0], nil
-	})
-	if err != nil {
-		return err
-	}
-
-	if err := stream.Send(&KeyboardInteractiveAuthMessage{
-		Message: &KeyboardInteractiveAuthMessage_FinishRequest{
-			FinishRequest: &KeyboardInteractiveFinishRequest{
-				Upstream: upstream,
-			},
-		},
-	}); err != nil {
-		return err
-	}
-
-	return nil
+	}, nil
 }
 
 func (s *server) UpstreamAuthFailureNotice(ctx context.Context, req *UpstreamAuthFailureNoticeRequest) (*UpstreamAuthFailureNoticeResponse, error) {

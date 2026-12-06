@@ -45,7 +45,8 @@ cargo test --locked --manifest-path rust/Cargo.toml --test openssh -- --ignored
 The explicit OpenSSH test needs `ssh` on PATH. Independent Go SSH interoperability
 tests live in `rust/daemon/tests/interop` and use the `rustdaemon` build tag.
 Set `SSHPIPERD_RUST_DAEMON` and `SSHPIPERD_RUST_FIXED_PLUGIN` to built binaries,
-then run `go test -race -tags rustdaemon ./rust/daemon/tests/interop`.
+build `yaml` and `workingdir` alongside `fixed`, then run
+`go test -race -tags rustdaemon ./rust/daemon/tests/interop`.
 
 ## Required PR gates
 

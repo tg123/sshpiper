@@ -1,0 +1,74 @@
+syntax = "proto3";
+
+package libplugin;
+option go_package = "github.com/tg123/sshpiper/libplugin";
+
+import "plugin.proto";
+
+service PluginV2 {
+  rpc Register(RegisterRequest) returns (Registration);
+  rpc Lookup(LookupRequest) returns (LookupResponse);
+  rpc Challenge(stream KeyboardInteractiveAuthMessage) returns (stream KeyboardInteractiveAuthMessage);
+  rpc AuthFailed(AuthFailureEvent) returns (Ack);
+  rpc Deliver(PluginMessage) returns (Ack);
+  // Reverse RPCs travel on the same stdio transport. One request/response
+  // at a time per instance; sender identity is assigned by the daemon.
+  rpc Host(stream HostReply) returns (stream HostRequest);
+}
+
+message AcceptedPeer {
+  string instance_id = 1;
+  repeated string callbacks = 2;
+}
+message RegisterRequest {
+  uint32 version = 1;
+  string instance_id = 2;
+  repeated AcceptedPeer previous = 3;
+}
+message Registration {
+  repeated string callbacks = 1;
+  // Typed v1 RPCs available to route.auth, including optional VerifyHostKey
+  // and CreateConn. Remote signing is selected by the owner's Upstream.
+  repeated string route_operations = 2;
+  repeated string topics = 3;
+  bool host_stream = 4;
+}
+message LookupRequest { ConnMeta meta = 1; }
+enum RouteDecision {
+  ROUTE_UNSPECIFIED = 0;
+  NO_MATCH = 1;
+  CLAIM = 2;
+  DENY = 3;
+}
+message LookupResponse { RouteDecision decision = 1; }
+message AuthFailureEvent {
+  ConnMeta meta = 1;
+  bool upstream = 2;
+  string method = 3;
+  repeated AuthMethod allowed_methods = 4;
+}
+message Ack {}
+message PluginMessage {
+  string sender = 1;
+  string topic = 2;
+  bytes payload = 3;
+}
+message Publication { string topic = 1; bytes payload = 2; }
+message Directed { string instance_id = 1; Publication message = 2; }
+message SharedValue { string key = 1; bytes value = 2; }
+message SharedKey { string key = 1; }
+message HostRequest {
+  oneof operation {
+    Publication publish = 1;
+    Directed send = 2;
+    SharedValue save = 3;
+    SharedKey load = 4;
+    // Sent after startup work (including any initial Load/Save) completes.
+    Ack ready = 5;
+  }
+}
+message HostReply {
+  string error = 1;
+  bool found = 2;
+  bytes value = 3;
+}

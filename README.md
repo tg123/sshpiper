@@ -53,7 +53,7 @@ cp rust/target/release/sshpiperd out/
 
 `rust/daemon` implements a Rust-native `sshpiperd` using `rust/transport` and
 unmodified cryptographic crates, rather than an SSH-library fork. It communicates
-with the existing, unchanged Go plugins using their stdio or network gRPC APIs.
+with Go plugins over stdio or network gRPC, including unchanged v1 binaries.
 The daemon, Docker images, release archives, and Snap packages use Rust.
 There is no Go daemon, Go runtime linked into the daemon, or SSH-library fork.
 Go remains the implementation language of the existing plugins, SDK, admin CLI,
@@ -181,7 +181,7 @@ and frameworks. These guarantees apply to the release artifacts, not arbitrary
 host-default `cargo build` invocations. Before running
 `goreleaser release --snapshot --clean` locally, place those binaries under
 `native/<os>_<arch>/sshpiperd[.exe]`, using the artifacts from the `rust-build.yml`
-workflow. GoReleaser builds the unchanged Go components and includes the native
+workflow. GoReleaser builds the Go components and includes the native
 daemon in archives, Docker images, and [Snap packages](packaging/snap/README.md).
 
 ### Native Windows and macOS E2E tests
@@ -310,6 +310,61 @@ so a future CLI tool (`sshpiperd-admin`) can reuse the discovery +
 aggregator code.
 
 ## Plugins
+
+### Combining callbacks (plugin protocol v2)
+
+Keep `--` between plugin instances. For example, to migrate users gradually:
+
+```sh
+sshpiperd failtoban -- simplemath -- yaml --config routes.yaml -- workingdir --root /var/sshpiper -- metrics
+```
+
+The daemon registers instances **in CLI order**, before opening its SSH listener.
+Each sees its own ID (executable basename, then `#2`, `#3`, etc. for repeats)
+and the IDs and accepted callbacks of earlier instances, not their arguments.
+`connection.check` and `auth.challenge` must all pass. The first `route.lookup`
+to claim a username owns its typed SSH authentication, upstream dialing, signer
+and host-key verification. Only explicit `NoMatch` tries the next instance:
+a wrong key, unsupported method, unreadable configuration or unreachable
+upstream never sends a YAML-owned user to workingdir. `auth.banner` has at most
+one owner; without one, the configured daemon banner is used.
+
+Observers register `auth.failed`, `pipe.create_failed`, `pipe.started` or
+`pipe.closed` independently of routing. Failed-auth events distinguish
+downstream from upstream rejection; they contain no password, answer, private
+key or plugin error text. Only a completed challenge adds its instance ID to
+`ConnMeta.auth_context.verified_by`. Facts belong to that connection and subject:
+changing username starts checks and lookup again; disconnect discards them.
+A requested username or unsigned public-key offer is not authentication.
+
+In the Go SDK, set `SshPiperPluginConfig.Peer` to a `PeerConfig`. Use `Lookup`
+to return `CLAIM`, `NO_MATCH`, `DENY` or an error; keep the existing typed route
+callbacks. `Register` can inspect earlier registrations and narrow the offered
+callbacks. Registrations with unknown/repeated callbacks, an unpaired route
+lookup/auth, or duplicate banners fail startup. A v2 claimant cannot return
+`next_plugin`; `retry_current_plugin` metadata stays private to that claimant.
+The wire contract is in [peer.proto](libplugin/peer.proto).
+
+`PeerConfig.Start` receives a daemon-backed `PeerHost`. `Publish` queues a
+message for all subscribers to the topic on this listener; `Send` queues it
+only for the named subscribed instance. Messages carry the daemon-assigned
+sender ID, are not replayed, and do not grant authentication. An unknown target,
+unsupported directed topic, or full subscriber queue returns an error.
+`host.GlobalContext.Save` atomically replaces a byte value; `Load` returns
+`(value, found, error)`. Empty and missing values differ. All enabled peers
+share this store across listeners and SSH logins; it clears on daemon restart.
+Prefixes are conventions, **not** access controls. Never put credentials in
+messages or the store. Keys/topics are 1–256 bytes, values/payloads at most
+64 KiB, and the store at most 4 MiB (keys plus values) and 4,096 keys. Writes
+over a limit leave the old value intact.
+
+`fixed`, `workingdir`, `yaml`, `simplemath`, `failtoban` and `metrics` support
+v2. An all-v1 listener still runs the original `ListCallbacks`/`next_plugin`
+chain. A listener mixing protocol versions fails startup: upgrade the remaining
+plugins together or keep the v1 binaries together. There is no compatibility
+flag and no conversion of v1 errors into `NoMatch`.
+On older daemons, the SDK refuses to advertise a v2 peer as v1 unless its author
+explicitly supplies a complete v1 configuration and sets `PeerConfig.SupportsV1`.
 
 ### icons
 

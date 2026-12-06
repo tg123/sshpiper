@@ -174,7 +174,15 @@ func TestFailtobanPipeCreateFail(t *testing.T) {
 	}
 
 	{
-		// run 5 times to trigger ban
+		// Claim a real route whose upstream cannot be dialed. Unknown users
+		// now stop at route.lookup and never get a password prompt.
+		broken := path.Join(workingdir, "unreachable")
+		if err := os.MkdirAll(broken, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path.Join(broken, "sshpiper_upstream"), []byte("user@host-password:1\n"), 0o400); err != nil {
+			t.Fatal(err)
+		}
 		for i := 0; i < 3; i++ {
 			c, stdin, stdout, err := runCmd(
 				"ssh",
@@ -186,7 +194,7 @@ func TestFailtobanPipeCreateFail(t *testing.T) {
 				"-p",
 				piperport,
 				"-l",
-				fmt.Sprintf("notexist_%v", i),
+				"unreachable",
 				"127.0.0.1",
 			)
 			if err != nil {
@@ -194,7 +202,9 @@ func TestFailtobanPipeCreateFail(t *testing.T) {
 			}
 
 			enterPassword(stdin, stdout, "notapass")
-			killCmd(c)
+			if err := c.Wait(); err == nil {
+				t.Fatal("unreachable upstream accepted")
+			}
 		}
 	}
 

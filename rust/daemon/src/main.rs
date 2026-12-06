@@ -8,6 +8,7 @@ use sshpiperd::{
     auth,
     config::Config,
     keys,
+    peer::Event,
     plugin::{BoxConnection, Plugin, Runtime},
     proto::{admin::Session, plugin::*},
     relay,
@@ -140,7 +141,12 @@ fn raise_open_file_limit() {
 async fn run(config: Arc<Config>) -> Result<()> {
     let identities = Arc::new(keys::host_identities(&config)?);
     let root = relay::recording_root(&config)?;
-    let mut runtime = Runtime::start(config.plugin_commands()?, &config.log_level).await?;
+    let mut runtime = Runtime::start(
+        config.plugin_commands()?,
+        &config.log_level,
+        Default::default(),
+    )
+    .await?;
     let plugins = Arc::new(runtime.plugins.clone());
     let listener = TcpListener::bind((config.address.as_str(), config.port)).await?;
     let registry = Registry::new(&config, listener.local_addr()?.to_string())?;
@@ -218,6 +224,12 @@ async fn run(config: Arc<Config>) -> Result<()> {
                         Err(error) => {
                             tracing::warn!(%peer, %error, "SSH pipe creation failed");
                             for plugin in plugins.iter().filter(|plugin| plugin.has("PipeCreateError")) {
+                                if plugin.peer {
+                                    if !error.is::<auth::LoginRejected>() {
+                                        plugin.notify(&Event::CreateFailed(source.clone()));
+                                    }
+                                    continue;
+                                }
                                 if let Err(error) = plugin.client().pipe_create_error_notice(PipeCreateErrorNoticeRequest { from_addr: source.clone(), error: error.to_string() }).await {
                                     tracing::warn!(%error, "pipe creation notification failed");
                                 }
@@ -232,6 +244,14 @@ async fn run(config: Arc<Config>) -> Result<()> {
 
 async fn notices(plugins: &[Plugin], meta: &ConnMeta, error: Option<&str>) {
     for plugin in plugins {
+        if plugin.peer {
+            plugin.notify(&if error.is_some() {
+                Event::Closed(meta.clone())
+            } else {
+                Event::Started(meta.clone())
+            });
+            continue;
+        }
         let result = if let Some(error) = error {
             if !plugin.has("PipeError") {
                 continue;

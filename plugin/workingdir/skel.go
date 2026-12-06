@@ -125,6 +125,47 @@ func (wf *workdingdirFactory) userDir(user string) (string, error) {
 	return filepath.Join(wf.root, user), nil
 }
 
+// An upstream file claims the account even if its credentials are invalid.
+// Do not use listPipe's legacy "skip unusable route" behavior for ownership.
+func (wf *workdingdirFactory) lookup(conn *libplugin.ConnMeta) (libplugin.RouteDecision, error) {
+	userdir, err := wf.userDir(conn.User())
+	if err != nil {
+		return libplugin.RouteDecision_DENY, err
+	}
+	if root, err := os.Stat(wf.root); err != nil || !root.IsDir() {
+		return libplugin.RouteDecision_DENY, fmt.Errorf("workingdir root is not accessible: %s", wf.root)
+	}
+	found := false
+	err = filepath.WalkDir(userdir, func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			if path == userdir && os.IsNotExist(walkErr) {
+				return nil
+			}
+			return walkErr
+		}
+		if !entry.IsDir() {
+			return nil
+		}
+		if _, err := os.Lstat(filepath.Join(path, userUpstreamFile)); err == nil {
+			found = true
+			return filepath.SkipAll
+		} else if !os.IsNotExist(err) {
+			return err
+		}
+		if !wf.recursiveSearch {
+			return filepath.SkipDir
+		}
+		return nil
+	})
+	if err != nil {
+		return libplugin.RouteDecision_DENY, err
+	}
+	if found {
+		return libplugin.RouteDecision_CLAIM, nil
+	}
+	return libplugin.RouteDecision_NO_MATCH, nil
+}
+
 func (wf *workdingdirFactory) listPipe(conn libplugin.ConnMetadata) ([]skel.SkelPipe, error) {
 	userdir, err := wf.userDir(conn.User())
 	if err != nil {

@@ -39,9 +39,28 @@ pub struct Plugin {
     pub name: String,
     pub channel: Channel,
     callbacks: HashSet<String>,
+    pub peer: bool,
+    events: Option<mpsc::Sender<crate::peer::Event>>,
 }
 
 impl Plugin {
+    pub fn notify(&self, event: &crate::peer::Event) {
+        if self.has(event.callback())
+            && self
+                .events
+                .as_ref()
+                .is_some_and(|tx| tx.try_send(event.clone()).is_err())
+        {
+            tracing::warn!(
+                plugin = self.name,
+                callback = event.callback(),
+                "outcome queue unavailable"
+            );
+        }
+    }
+    pub fn peer_client(&self) -> plugin::plugin_v2_client::PluginV2Client<Channel> {
+        plugin::plugin_v2_client::PluginV2Client::new(self.channel.clone())
+    }
     pub fn client(&self) -> Client {
         Client::new(self.channel.clone())
     }
@@ -109,72 +128,122 @@ pub struct Runtime {
 }
 
 impl Runtime {
-    pub async fn start(commands: Vec<Vec<OsString>>, level: &str) -> Result<Self> {
+    pub async fn start(
+        commands: Vec<Vec<OsString>>,
+        level: &str,
+        global: crate::peer::GlobalContext,
+    ) -> Result<Self> {
         let mut runtime = Self {
             plugins: Vec::new(),
             tasks: JoinSet::new(),
         };
+        let mut previous = Vec::new();
+        let mut peers = Vec::new();
+        let mut names = HashSet::new();
         for command in commands {
-            let name = command[0].to_string_lossy().into_owned();
-            let channel = if command[0] == "grpc" {
-                network_channel(&command).await?
-            } else {
-                let mut process = plugin_command(&command)?;
-                let mut child = process
-                    .stdin(Stdio::piped())
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::inherit())
-                    .kill_on_drop(true)
-                    .spawn()
-                    .with_context(|| format!("starting plugin {name}"))?;
-                let reader = child.stdout.take().context("plugin stdout unavailable")?;
-                let writer = child.stdin.take().context("plugin stdin unavailable")?;
-                let io = Arc::new(Mutex::new(Some(tokio::io::join(reader, writer))));
-                let label = name.clone();
-                runtime.tasks.spawn(async move {
-                    let status = child.wait().await?;
-                    bail!("plugin {label} exited: {status}");
-                });
-                Endpoint::from_static("http://127.0.0.1")
-                    .connect_timeout(Duration::from_secs(30))
-                    .connect_with_connector(service_fn(move |_| {
-                        let io = io.clone();
-                        async move {
-                            io.lock().await.take().map(TokioIo::new).ok_or_else(|| {
-                                io::Error::new(
-                                    io::ErrorKind::BrokenPipe,
-                                    "plugin stdio connection closed",
-                                )
-                            })
-                        }
-                    }))
-                    .await?
-            };
+            let base = std::path::Path::new(&command[0])
+                .file_name()
+                .context("invalid plugin executable")?
+                .to_string_lossy();
+            let base = base.strip_suffix(".exe").unwrap_or(&base);
+            let name = (1..)
+                .map(|n| {
+                    if n == 1 {
+                        base.to_owned()
+                    } else {
+                        format!("{base}#{n}")
+                    }
+                })
+                .find(|id| names.insert(id.clone()))
+                .expect("available instance ID");
+            let channel = tokio::time::timeout(
+                Duration::from_secs(30),
+                plugin_channel(&command, &name, &mut runtime.tasks),
+            )
+            .await
+            .with_context(|| format!("plugin {name} transport startup timed out"))??;
             let mut client = Client::new(channel.clone());
-            let callbacks = client
-                .list_callbacks(plugin::ListCallbackRequest {})
-                .await?
-                .into_inner()
-                .callbacks;
-            for callback in &callbacks {
-                if ![
-                    "NewConnection",
-                    "CreateConn",
-                    "NextAuthMethods",
-                    "NoneAuth",
-                    "PasswordAuth",
-                    "PublicKeyAuth",
-                    "KeyboardInteractiveAuth",
-                    "UpstreamAuthFailure",
-                    "Banner",
-                    "VerifyHostKey",
-                    "PipeStart",
-                    "PipeError",
-                    "PipeCreateError",
-                ]
-                .contains(&callback.as_str())
-                {
-                    bail!("unknown plugin callback {callback}");
+            let registration = tokio::time::timeout(
+                crate::peer::RPC_TIMEOUT,
+                plugin::plugin_v2_client::PluginV2Client::new(channel.clone()).register(
+                    plugin::RegisterRequest {
+                        version: 2,
+                        instance_id: name.clone(),
+                        previous: previous.clone(),
+                    },
+                ),
+            )
+            .await
+            .with_context(|| format!("plugin {name} registration timed out"))?;
+            let (peer, callbacks) = match registration {
+                Ok(reply) => {
+                    let reg = reply.into_inner();
+                    crate::peer::validate(&name, &reg, &previous)?;
+                    previous.push(plugin::AcceptedPeer {
+                        instance_id: name.clone(),
+                        callbacks: reg.callbacks.clone(),
+                    });
+                    let mut callbacks: HashSet<_> = reg
+                        .callbacks
+                        .iter()
+                        .chain(&reg.route_operations)
+                        .cloned()
+                        .collect();
+                    // Reuse the typed RPC implementations, never v1 chain dispatch.
+                    for (id, op) in [
+                        ("connection.check", "NewConnection"),
+                        ("auth.banner", "Banner"),
+                        ("pipe.started", "PipeStart"),
+                        ("pipe.closed", "PipeError"),
+                        ("pipe.create_failed", "PipeCreateError"),
+                    ] {
+                        if callbacks.contains(id) {
+                            callbacks.insert(op.to_owned());
+                        }
+                    }
+                    peers.push((name.clone(), channel.clone(), reg));
+                    (true, callbacks)
+                }
+                Err(err) if err.code() == tonic::Code::Unimplemented => {
+                    let callbacks = tokio::time::timeout(
+                        crate::peer::RPC_TIMEOUT,
+                        client.list_callbacks(plugin::ListCallbackRequest {}),
+                    )
+                    .await
+                    .with_context(|| format!("v1 plugin {name} discovery timed out"))??
+                    .into_inner()
+                    .callbacks;
+                    for callback in &callbacks {
+                        if ![
+                            "NewConnection",
+                            "CreateConn",
+                            "NextAuthMethods",
+                            "NoneAuth",
+                            "PasswordAuth",
+                            "PublicKeyAuth",
+                            "KeyboardInteractiveAuth",
+                            "UpstreamAuthFailure",
+                            "Banner",
+                            "VerifyHostKey",
+                            "PipeStart",
+                            "PipeError",
+                            "PipeCreateError",
+                        ]
+                        .contains(&callback.as_str())
+                        {
+                            bail!("unknown plugin callback {callback} for {name}");
+                        }
+                    }
+                    (false, callbacks.into_iter().collect())
+                }
+                Err(err) => return Err(err).with_context(|| format!("registering {name}")),
+            };
+            if let Some(first) = runtime.plugins.first() {
+                if first.peer != peer {
+                    bail!(
+                        "cannot mix v1 and v2 plugins on one listener: {} and {name}",
+                        first.name
+                    );
                 }
             }
             let log_level = level.to_owned();
@@ -201,11 +270,16 @@ impl Runtime {
                 Ok(())
             });
             runtime.plugins.push(Plugin {
+                events: peer.then(|| {
+                    crate::peer::events(name.clone(), channel.clone(), &mut runtime.tasks)
+                }),
                 name,
                 channel,
-                callbacks: callbacks.into_iter().collect(),
+                callbacks,
+                peer,
             });
         }
+        crate::peer::start_bus(peers, global, &mut runtime.tasks).await?;
         Ok(runtime)
     }
 
@@ -215,6 +289,41 @@ impl Runtime {
         }
         bail!("all plugin tasks stopped")
     }
+}
+
+async fn plugin_channel(
+    command: &[OsString],
+    name: &str,
+    tasks: &mut JoinSet<Result<()>>,
+) -> Result<Channel> {
+    if command[0] == "grpc" {
+        return network_channel(command).await;
+    }
+    let mut child = plugin_command(command)?
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .kill_on_drop(true)
+        .spawn()
+        .with_context(|| format!("starting plugin {name}"))?;
+    let reader = child.stdout.take().context("plugin stdout unavailable")?;
+    let writer = child.stdin.take().context("plugin stdin unavailable")?;
+    let io = Arc::new(Mutex::new(Some(tokio::io::join(reader, writer))));
+    let label = name.to_owned();
+    tasks.spawn(async move {
+        let status = child.wait().await?;
+        bail!("plugin {label} exited: {status}");
+    });
+    Ok(Endpoint::from_static("http://127.0.0.1")
+        .connect_with_connector(service_fn(move |_| {
+            let io = io.clone();
+            async move {
+                io.lock().await.take().map(TokioIo::new).ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::BrokenPipe, "plugin stdio connection closed")
+                })
+            }
+        }))
+        .await?)
 }
 
 fn plugin_command(args: &[OsString]) -> Result<Command> {

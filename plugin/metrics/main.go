@@ -83,6 +83,7 @@ func newPrometheusMetrics(collectPipeCreateErrors, collectUpstreamAuthFailures b
 		openConnections: openConnections,
 	}
 	config := &libplugin.SshPiperPluginConfig{
+		Peer:              &libplugin.PeerConfig{SupportsV1: true},
 		PipeStartCallback: metrics.pipeStartCallback,
 		PipeErrorCallback: metrics.pipeErrorCallback,
 	}

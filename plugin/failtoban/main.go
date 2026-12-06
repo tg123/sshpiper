@@ -71,8 +71,9 @@ func main() {
 			}()
 
 			return &libplugin.SshPiperPluginConfig{
+				Peer: &libplugin.PeerConfig{SupportsV1: true},
 				NoClientAuthCallback: func(conn libplugin.ConnMetadata) (*libplugin.Upstream, error) {
-					// in case someone put the failtoban plugin before other plugins
+					// Legacy chain handoff; not registered with v2 listeners.
 					return &libplugin.Upstream{
 						Auth: libplugin.CreateNextPluginAuth(map[string]string{}),
 					}, nil
@@ -97,7 +98,9 @@ func main() {
 					}
 
 					if failed.(int) >= maxFailures {
-						return fmt.Errorf("failtoban: ip %v too auth many failures", ip)
+						err := fmt.Errorf("failtoban: ip %v too auth many failures", ip)
+						slog.Warn(err.Error())
+						return err
 					}
 
 					return nil

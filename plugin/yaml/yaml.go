@@ -136,6 +136,9 @@ func (p *plugin) loadConfig() ([]piperConfig, error) {
 		if err != nil {
 			return nil, err
 		}
+		if len(files) == 0 {
+			return nil, fmt.Errorf("no YAML configuration matches %q", fg)
+		}
 
 		for _, file := range files {
 

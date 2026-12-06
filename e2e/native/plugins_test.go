@@ -332,10 +332,19 @@ func testMetrics(t *testing.T, s *nativeSuite) {
 	})
 	_, err = dialPiper(t, address, s.signer, "wrong password")
 	requireAuthenticationFailure(t, err)
+	// An upstream auth rejection isn't a pipe setup failure. Exercise both.
+	broken, err := net.DialTimeout("tcp", address, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	setupPeer := broken.LocalAddr().String()
+	if err := broken.Close(); err != nil {
+		t.Fatal(err)
+	}
 	waitFor(t, "authentication and pipe creation error counters", func() bool {
 		body := scrape()
 		return regexp.MustCompile(`(?m)^sshpiper_upstream_auth_failures\{method="password",remote_addr="[^"]+",user="user"\} [1-9][0-9]*\n`).MatchString(body) &&
-			regexp.MustCompile(`(?m)^sshpiper_pipe_create_errors\{remote_addr="[^"]+"\} [1-9][0-9]*\n`).MatchString(body)
+			strings.Contains(body, fmt.Sprintf("sshpiper_pipe_create_errors{remote_addr=%q} 1\n", setupPeer))
 	})
 }
 

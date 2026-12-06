@@ -59,6 +59,7 @@ func main() {
 
 			skel := skel.NewSkelPlugin(fac.listPipe)
 			config := skel.CreateConfig()
+			config.Peer = &libplugin.PeerConfig{SupportsV1: true, Lookup: fac.lookup}
 			config.NextAuthMethodsCallback = func(conn libplugin.ConnMetadata) ([]string, error) {
 				auth := []string{"publickey"}
 
@@ -93,7 +94,7 @@ func main() {
 
 				for {
 
-					passcode, err := client("", "", "Authentication code:", true)
+					passcode, err := client("", "", "Authentication code:", false)
 					if err != nil {
 						return nil, err
 					}

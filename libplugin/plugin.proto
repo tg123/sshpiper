@@ -9,6 +9,8 @@ message ConnMeta {
   string from_addr = 2;
   string uniq_id = 3;
   map<string, string> metadata = 4;
+  // Set only by a v2 daemon. Applies only to this uniq_id and user_name.
+  AuthContext auth_context = 5;
 }
 
 message Upstream {
@@ -188,6 +190,9 @@ message KeyboardInteractiveAuthMessage {
     KeyboardInteractiveMetaRequest meta_request = 3;
     KeyboardInteractiveMetaResponse meta_response = 4;
     KeyboardInteractiveFinishRequest finish_request = 5;
+    // Valid only on the v2 Challenge stream. No answer or plugin metadata
+    // is forwarded to other instances.
+    ChallengePassed challenge_passed = 6;
   }
 }
 
@@ -242,3 +247,10 @@ message PipeCreateErrorNoticeRequest {
 
 message PipeCreateErrorNoticeResponse {
 }
+
+message AuthContext {
+  // Instance IDs of challenges the daemon completed for this subject.
+  repeated string verified_by = 1;
+}
+
+message ChallengePassed {}
