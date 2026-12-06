@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"sort"
 
@@ -22,7 +23,11 @@ type PeerConfig struct {
 	Lookup     func(*ConnMeta) (RouteDecision, error)
 	Challenge  func(*ConnMeta, KeyboardInteractiveChallenge) error
 	AuthFailed func(*AuthFailureEvent)
-	Topics     map[string]func(context.Context, *PluginMessage) error
+	// Recover handles a gap in outcome delivery, followed by the current open
+	// pipes if both lifecycle callbacks are subscribed and either was lost.
+	// Inventory and subsequent starts can name the same connection.
+	Recover func(*OutcomeRecovery)
+	Topics  map[string]func(context.Context, *PluginMessage) error
 	// Register may narrow the offered registration using the read-only history.
 	Register func(*RegisterRequest, *Registration) error
 	// Start runs after registration. The host remains valid for the stream's
@@ -129,6 +134,21 @@ func (s *peerServer) AuthFailed(ctx context.Context, event *AuthFailureEvent) (*
 		}
 	}
 	return &Ack{}, nil
+}
+
+func (s *peerServer) Recover(stream PluginV2_RecoverServer) error {
+	for {
+		item, err := stream.Recv()
+		if errors.Is(err, io.EOF) {
+			return stream.SendAndClose(&Ack{})
+		}
+		if err != nil {
+			return err
+		}
+		if cb := s.config.Peer.Recover; cb != nil {
+			cb(item)
+		}
+	}
 }
 
 func (s *peerServer) Deliver(ctx context.Context, msg *PluginMessage) (*Ack, error) {

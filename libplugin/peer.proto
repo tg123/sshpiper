@@ -10,6 +10,8 @@ service PluginV2 {
   rpc Lookup(LookupRequest) returns (LookupResponse);
   rpc Challenge(stream KeyboardInteractiveAuthMessage) returns (stream KeyboardInteractiveAuthMessage);
   rpc AuthFailed(AuthFailureEvent) returns (Ack);
+  // A gap precedes any live-pipe inventory, sent one entry at a time.
+  rpc Recover(stream OutcomeRecovery) returns (Ack);
   rpc Deliver(PluginMessage) returns (Ack);
   // Reverse RPCs travel on the same stdio transport. One request/response
   // at a time per instance; sender identity is assigned by the daemon.
@@ -46,6 +48,23 @@ message AuthFailureEvent {
   bool upstream = 2;
   string method = 3;
   repeated AuthMethod allowed_methods = 4;
+}
+message OutcomeGap {
+  uint64 auth_failed = 1;
+  uint64 create_failed = 2;
+  uint64 started = 3;
+  uint64 closed = 4;
+  // Auth and create failures, coalesced by IP rather than TCP source port.
+  // With more than 256 distinct sources, these are lower bounds.
+  map<string, uint64> failures_by_ip = 5;
+  uint64 unattributed_failures = 6;
+}
+message OutcomeRecovery {
+  oneof item {
+    OutcomeGap gap = 1;
+    // Identity and downstream address/user only; never an auth attestation.
+    ConnMeta open_pipe = 2;
+  }
 }
 message Ack {}
 message PluginMessage {

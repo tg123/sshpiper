@@ -337,6 +337,19 @@ key or plugin error text. Only a completed challenge adds its instance ID to
 changing username starts checks and lookup again; disconnect discards them.
 A requested username or unsigned public-key offer is not authentication.
 
+Each observer has a serial background worker; logins never wait for outcome
+callbacks. If its 256-event queue fills, `PeerConfig.Recover` receives an
+ordered summary instead of individual events. It includes exact event totals
+and bounded failure counts by source IP (not port). Above 256 distinct IPs in
+one gap, source counts are lower bounds; `unattributed_failures` reports the
+remainder. No failure is attributed to an unrelated IP.
+After a lifecycle gap, observers subscribed to both start and close also
+receive the listener's current open-pipe identities, one at a time. Clear
+stale state on the gap and reconcile by connection ID: a connection that
+opens during the inventory can also appear in a later start. This is state
+reconciliation, not a replay of every callback or its side effects.
+Use a separate stateful observer instance per listener for listener-local inventories.
+
 In the Go SDK, set `SshPiperPluginConfig.Peer` to a `PeerConfig`. Use `Lookup`
 to return `CLAIM`, `NO_MATCH`, `DENY` or an error; keep the existing typed route
 callbacks. `Register` can inspect earlier registrations and narrow the offered
@@ -350,6 +363,8 @@ message for all subscribers to the topic on this listener; `Send` queues it
 only for the named subscribed instance. Messages carry the daemon-assigned
 sender ID, are not replayed, and do not grant authentication. An unknown target,
 unsupported directed topic, or full subscriber queue returns an error.
+Startup publications stay queued until the recipient's `Start` returns
+successfully; peers without a `Start` callback can receive them immediately.
 `host.GlobalContext.Save` atomically replaces a byte value; `Load` returns
 `(value, found, error)`. Empty and missing values differ. All enabled peers
 share this store across listeners and SSH logins; it clears on daemon restart.

@@ -40,22 +40,15 @@ pub struct Plugin {
     pub channel: Channel,
     callbacks: HashSet<String>,
     pub peer: bool,
-    events: Option<mpsc::Sender<crate::peer::Event>>,
+    events: Option<crate::peer::Events>,
 }
 
 impl Plugin {
     pub fn notify(&self, event: &crate::peer::Event) {
-        if self.has(event.callback())
-            && self
-                .events
-                .as_ref()
-                .is_some_and(|tx| tx.try_send(event.clone()).is_err())
-        {
-            tracing::warn!(
-                plugin = self.name,
-                callback = event.callback(),
-                "outcome queue unavailable"
-            );
+        if self.has(event.callback()) {
+            if let Some(events) = &self.events {
+                events.push(event);
+            }
         }
     }
     pub fn peer_client(&self) -> plugin::plugin_v2_client::PluginV2Client<Channel> {
@@ -132,6 +125,7 @@ impl Runtime {
         commands: Vec<Vec<OsString>>,
         level: &str,
         global: crate::peer::GlobalContext,
+        active: crate::admin::ActiveSessions,
     ) -> Result<Self> {
         let mut runtime = Self {
             plugins: Vec::new(),
@@ -271,7 +265,13 @@ impl Runtime {
             });
             runtime.plugins.push(Plugin {
                 events: peer.then(|| {
-                    crate::peer::events(name.clone(), channel.clone(), &mut runtime.tasks)
+                    crate::peer::events(
+                        name.clone(),
+                        channel.clone(),
+                        (callbacks.contains("pipe.started") && callbacks.contains("pipe.closed"))
+                            .then(|| active.clone()),
+                        &mut runtime.tasks,
+                    )
                 }),
                 name,
                 channel,

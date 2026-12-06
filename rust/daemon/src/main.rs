@@ -4,7 +4,7 @@ use anyhow::{bail, Context, Result};
 use clap::Parser;
 use sshpiper_transport::Transport;
 use sshpiperd::{
-    admin::{timestamp, LiveSession, Registry},
+    admin::{timestamp, ActiveSessions, LiveSession, Registry},
     auth,
     config::Config,
     keys,
@@ -141,15 +141,17 @@ fn raise_open_file_limit() {
 async fn run(config: Arc<Config>) -> Result<()> {
     let identities = Arc::new(keys::host_identities(&config)?);
     let root = relay::recording_root(&config)?;
+    let active = ActiveSessions::default();
     let mut runtime = Runtime::start(
         config.plugin_commands()?,
         &config.log_level,
         Default::default(),
+        active.clone(),
     )
     .await?;
     let plugins = Arc::new(runtime.plugins.clone());
     let listener = TcpListener::bind((config.address.as_str(), config.port)).await?;
-    let registry = Registry::new(&config, listener.local_addr()?.to_string())?;
+    let registry = Registry::new(&config, listener.local_addr()?.to_string(), active)?;
     let mut services = JoinSet::new();
     if config.admin_grpc_port != 0 {
         let registry = registry.clone();
@@ -185,18 +187,21 @@ async fn run(config: Arc<Config>) -> Result<()> {
                 let (config, plugins, identities, root, registry) = (config.clone(), plugins.clone(), identities.clone(), root.clone(), registry.clone());
                 connections.spawn(async move {
                     let mut source = peer.to_string();
-                    let handshake = async {
-                        let (stream, resolved) = proxy_connection(stream, &config).await?;
-                        source = resolved;
-                        let downstream = Transport::accept_with_algorithms(stream, identities.as_ref().clone(), config.transport_algorithms()?).await?;
-                        auth::authenticate(downstream, &plugins, &source, &config).await
-                    };
-                    let session = if config.login_grace_time.is_zero() {
-                        handshake.await
-                    } else {
-                        match tokio::time::timeout(config.login_grace_time, handshake).await {
-                            Ok(result) => result,
-                            Err(error) => Err(error.into()),
+                    let session = {
+                        let mut login = auth::Login::default();
+                        let handshake = async {
+                            let (stream, resolved) = proxy_connection(stream, &config).await?;
+                            source = resolved;
+                            let downstream = Transport::accept_with_algorithms(stream, identities.as_ref().clone(), config.transport_algorithms()?).await?;
+                            login.authenticate(downstream, &plugins, &source, &config).await
+                        };
+                        if config.login_grace_time.is_zero() {
+                            handshake.await
+                        } else {
+                            match tokio::time::timeout(config.login_grace_time, handshake).await {
+                                Ok(result) => result,
+                                Err(error) => Err(login.timed_out(&plugins, &source, error)),
+                            }
                         }
                     };
                     match session {

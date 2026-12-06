@@ -23,6 +23,7 @@ const (
 	PluginV2_Lookup_FullMethodName     = "/libplugin.PluginV2/Lookup"
 	PluginV2_Challenge_FullMethodName  = "/libplugin.PluginV2/Challenge"
 	PluginV2_AuthFailed_FullMethodName = "/libplugin.PluginV2/AuthFailed"
+	PluginV2_Recover_FullMethodName    = "/libplugin.PluginV2/Recover"
 	PluginV2_Deliver_FullMethodName    = "/libplugin.PluginV2/Deliver"
 	PluginV2_Host_FullMethodName       = "/libplugin.PluginV2/Host"
 )
@@ -35,6 +36,8 @@ type PluginV2Client interface {
 	Lookup(ctx context.Context, in *LookupRequest, opts ...grpc.CallOption) (*LookupResponse, error)
 	Challenge(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[KeyboardInteractiveAuthMessage, KeyboardInteractiveAuthMessage], error)
 	AuthFailed(ctx context.Context, in *AuthFailureEvent, opts ...grpc.CallOption) (*Ack, error)
+	// A gap precedes any live-pipe inventory, sent one entry at a time.
+	Recover(ctx context.Context, opts ...grpc.CallOption) (grpc.ClientStreamingClient[OutcomeRecovery, Ack], error)
 	Deliver(ctx context.Context, in *PluginMessage, opts ...grpc.CallOption) (*Ack, error)
 	// Reverse RPCs travel on the same stdio transport. One request/response
 	// at a time per instance; sender identity is assigned by the daemon.
@@ -92,6 +95,19 @@ func (c *pluginV2Client) AuthFailed(ctx context.Context, in *AuthFailureEvent, o
 	return out, nil
 }
 
+func (c *pluginV2Client) Recover(ctx context.Context, opts ...grpc.CallOption) (grpc.ClientStreamingClient[OutcomeRecovery, Ack], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &PluginV2_ServiceDesc.Streams[1], PluginV2_Recover_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[OutcomeRecovery, Ack]{ClientStream: stream}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type PluginV2_RecoverClient = grpc.ClientStreamingClient[OutcomeRecovery, Ack]
+
 func (c *pluginV2Client) Deliver(ctx context.Context, in *PluginMessage, opts ...grpc.CallOption) (*Ack, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(Ack)
@@ -104,7 +120,7 @@ func (c *pluginV2Client) Deliver(ctx context.Context, in *PluginMessage, opts ..
 
 func (c *pluginV2Client) Host(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[HostReply, HostRequest], error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	stream, err := c.cc.NewStream(ctx, &PluginV2_ServiceDesc.Streams[1], PluginV2_Host_FullMethodName, cOpts...)
+	stream, err := c.cc.NewStream(ctx, &PluginV2_ServiceDesc.Streams[2], PluginV2_Host_FullMethodName, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -123,6 +139,8 @@ type PluginV2Server interface {
 	Lookup(context.Context, *LookupRequest) (*LookupResponse, error)
 	Challenge(grpc.BidiStreamingServer[KeyboardInteractiveAuthMessage, KeyboardInteractiveAuthMessage]) error
 	AuthFailed(context.Context, *AuthFailureEvent) (*Ack, error)
+	// A gap precedes any live-pipe inventory, sent one entry at a time.
+	Recover(grpc.ClientStreamingServer[OutcomeRecovery, Ack]) error
 	Deliver(context.Context, *PluginMessage) (*Ack, error)
 	// Reverse RPCs travel on the same stdio transport. One request/response
 	// at a time per instance; sender identity is assigned by the daemon.
@@ -148,6 +166,9 @@ func (UnimplementedPluginV2Server) Challenge(grpc.BidiStreamingServer[KeyboardIn
 }
 func (UnimplementedPluginV2Server) AuthFailed(context.Context, *AuthFailureEvent) (*Ack, error) {
 	return nil, status.Error(codes.Unimplemented, "method AuthFailed not implemented")
+}
+func (UnimplementedPluginV2Server) Recover(grpc.ClientStreamingServer[OutcomeRecovery, Ack]) error {
+	return status.Error(codes.Unimplemented, "method Recover not implemented")
 }
 func (UnimplementedPluginV2Server) Deliver(context.Context, *PluginMessage) (*Ack, error) {
 	return nil, status.Error(codes.Unimplemented, "method Deliver not implemented")
@@ -237,6 +258,13 @@ func _PluginV2_AuthFailed_Handler(srv interface{}, ctx context.Context, dec func
 	return interceptor(ctx, in, info, handler)
 }
 
+func _PluginV2_Recover_Handler(srv interface{}, stream grpc.ServerStream) error {
+	return srv.(PluginV2Server).Recover(&grpc.GenericServerStream[OutcomeRecovery, Ack]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type PluginV2_RecoverServer = grpc.ClientStreamingServer[OutcomeRecovery, Ack]
+
 func _PluginV2_Deliver_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(PluginMessage)
 	if err := dec(in); err != nil {
@@ -291,6 +319,11 @@ var PluginV2_ServiceDesc = grpc.ServiceDesc{
 			StreamName:    "Challenge",
 			Handler:       _PluginV2_Challenge_Handler,
 			ServerStreams: true,
+			ClientStreams: true,
+		},
+		{
+			StreamName:    "Recover",
+			Handler:       _PluginV2_Recover_Handler,
 			ClientStreams: true,
 		},
 		{

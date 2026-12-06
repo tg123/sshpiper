@@ -1,5 +1,6 @@
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::BTreeMap,
+    ops::Bound::{Excluded, Unbounded},
     pin::Pin,
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
@@ -65,11 +66,31 @@ impl LiveSession {
 #[derive(Clone)]
 pub struct Registry {
     pub info: ServerInfoResponse,
-    sessions: Arc<Mutex<HashMap<String, Arc<LiveSession>>>>,
+    sessions: ActiveSessions,
+}
+
+#[derive(Clone, Default)]
+pub struct ActiveSessions(Arc<Mutex<BTreeMap<String, Arc<LiveSession>>>>);
+
+impl ActiveSessions {
+    // Walk the existing registry without copying the whole inventory or
+    // holding its lock across a subscriber RPC.
+    pub(crate) fn next_after(&self, after: &str) -> Option<crate::proto::plugin::ConnMeta> {
+        let sessions = self.0.lock();
+        let (_, live) = sessions
+            .range::<str, _>((Excluded(after), Unbounded))
+            .next()?;
+        Some(crate::proto::plugin::ConnMeta {
+            uniq_id: live.info.id.clone(),
+            user_name: live.info.downstream_user.clone(),
+            from_addr: live.info.downstream_addr.clone(),
+            ..Default::default()
+        })
+    }
 }
 
 impl Registry {
-    pub fn new(config: &Config, address: String) -> Result<Self> {
+    pub fn new(config: &Config, address: String, sessions: ActiveSessions) -> Result<Self> {
         let id = match &config.admin_grpc_id {
             Some(id) => id.clone(),
             None => format!("{}@{}", hostname::get()?.to_string_lossy(), address),
@@ -81,18 +102,19 @@ impl Registry {
                 ssh_addr: address,
                 started_at: timestamp(),
             },
-            sessions: Arc::new(Mutex::new(HashMap::new())),
+            sessions,
         })
     }
 
     pub fn insert(&self, session: Arc<LiveSession>) {
         self.sessions
+            .0
             .lock()
             .insert(session.info.id.clone(), session);
     }
 
     pub fn remove(&self, id: &str) {
-        self.sessions.lock().remove(id);
+        self.sessions.0.lock().remove(id);
     }
 
     pub async fn serve(self, config: &Config) -> Result<()> {
@@ -147,8 +169,9 @@ impl SshPiperAdmin for Registry {
         &self,
         _request: Request<ListSessionsRequest>,
     ) -> Result<Response<ListSessionsResponse>, Status> {
-        let mut sessions: Vec<_> = self
+        let sessions = self
             .sessions
+            .0
             .lock()
             .values()
             .map(|live| {
@@ -157,7 +180,6 @@ impl SshPiperAdmin for Registry {
                 info
             })
             .collect();
-        sessions.sort_by(|left, right| left.id.cmp(&right.id));
         Ok(Response::new(ListSessionsResponse { sessions }))
     }
 
@@ -165,7 +187,7 @@ impl SshPiperAdmin for Registry {
         &self,
         request: Request<KillSessionRequest>,
     ) -> Result<Response<KillSessionResponse>, Status> {
-        let sessions = self.sessions.lock();
+        let sessions = self.sessions.0.lock();
         let live = sessions.get(&request.into_inner().id);
         if let Some(live) = live {
             live.cancel.cancel();
@@ -184,6 +206,7 @@ impl SshPiperAdmin for Registry {
         let request = request.into_inner();
         let live = self
             .sessions
+            .0
             .lock()
             .get(&request.id)
             .cloned()

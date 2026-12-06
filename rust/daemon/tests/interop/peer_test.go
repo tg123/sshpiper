@@ -50,12 +50,16 @@ func peerReceive[T any](t *testing.T, stream <-chan T) T {
 
 func peerUpstream(t *testing.T, signer ssh.Signer, password string) string {
 	t.Helper()
-	server := &ssh.ServerConfig{PasswordCallback: func(_ ssh.ConnMetadata, p []byte) (*ssh.Permissions, error) {
+	return peerSSHServer(t, signer, &ssh.ServerConfig{PasswordCallback: func(_ ssh.ConnMetadata, p []byte) (*ssh.Permissions, error) {
 		if string(p) != password {
 			return nil, fmt.Errorf("wrong password")
 		}
 		return nil, nil
-	}}
+	}})
+}
+
+func peerSSHServer(t *testing.T, signer ssh.Signer, server *ssh.ServerConfig) string {
+	t.Helper()
 	server.AddHostKey(signer)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -283,6 +287,165 @@ func TestPeerSharedDataCannotPassAChallenge(t *testing.T) {
 	}
 	if lookups.Load() != 0 || strings.Contains(logs.text(), "private-challenge-error") {
 		t.Fatal("failed challenge reached lookup or leaked plugin error")
+	}
+}
+
+func TestPeerChallengeThenNoneAuth(t *testing.T) {
+	key, keyPath := daemonHostKey(t)
+	const password = "upstream-test-password"
+	upstream := peerUpstream(t, key, password)
+	var noneCalls atomic.Int32
+	plugin := servePlugin(t, libplugin.SshPiperPluginConfig{
+		Peer: &libplugin.PeerConfig{
+			Challenge: func(_ *libplugin.ConnMeta, prompt libplugin.KeyboardInteractiveChallenge) error {
+				answer, err := prompt("", "", "Code?", false)
+				if err != nil || answer != "test-code" {
+					return fmt.Errorf("challenge not completed")
+				}
+				return nil
+			},
+			Lookup: func(meta *libplugin.ConnMeta) (libplugin.RouteDecision, error) {
+				if !slices.Equal(meta.GetAuthContext().GetVerifiedBy(), []string{"grpc"}) {
+					return libplugin.RouteDecision_DENY, fmt.Errorf("missing challenge issuer")
+				}
+				return libplugin.RouteDecision_CLAIM, nil
+			},
+		},
+		NextAuthMethodsCallback: func(meta libplugin.ConnMetadata) ([]string, error) {
+			if meta.User() == "allowed" {
+				return []string{"none"}, nil
+			}
+			return nil, nil
+		},
+		NoClientAuthCallback: func(libplugin.ConnMetadata) (*libplugin.Upstream, error) {
+			noneCalls.Add(1)
+			return &libplugin.Upstream{Uri: "tcp://" + upstream, Auth: libplugin.CreatePasswordAuth([]byte(password))}, nil
+		},
+	})
+	cmd, addr := peerDaemon(t, keyPath, plugin)
+	startDaemon(t, cmd, addr)
+	for _, user := range []string{"allowed", "not-advertised"} {
+		client, err := ssh.Dial("tcp", addr, &ssh.ClientConfig{
+			User: user, HostKeyCallback: ssh.FixedHostKey(key.PublicKey()),
+			Auth: []ssh.AuthMethod{ssh.KeyboardInteractive(func(_, _ string, _ []string, _ []bool) ([]string, error) { return []string{"test-code"}, nil })},
+		})
+		if err == nil {
+			client.Close()
+		}
+		if (err == nil) != (user == "allowed") || noneCalls.Load() != 1 {
+			t.Fatalf("%s: err=%v, none callbacks=%d", user, err, noneCalls.Load())
+		}
+	}
+}
+
+func TestPeerMethodDiscoveryFailure(t *testing.T) {
+	key, keyPath := daemonHostKey(t)
+	const private = "private-route-retry-data"
+	failed := make(chan *libplugin.AuthFailureEvent, 4)
+	plugin := servePlugin(t, libplugin.SshPiperPluginConfig{
+		Peer: &libplugin.PeerConfig{
+			Lookup:     func(*libplugin.ConnMeta) (libplugin.RouteDecision, error) { return libplugin.RouteDecision_CLAIM, nil },
+			AuthFailed: func(e *libplugin.AuthFailureEvent) { failed <- e },
+		},
+		NextAuthMethodsCallback: func(meta libplugin.ConnMetadata) ([]string, error) {
+			if meta.User() == "retry" && meta.GetMeta("private") == "" {
+				return []string{"none"}, nil
+			}
+			return nil, fmt.Errorf("discovery error: %s", private)
+		},
+		NoClientAuthCallback: func(libplugin.ConnMetadata) (*libplugin.Upstream, error) {
+			return &libplugin.Upstream{Auth: libplugin.CreateRetryCurrentPluginAuth(map[string]string{"private": private})}, nil
+		},
+	})
+	cmd, addr := peerDaemon(t, keyPath, plugin)
+	logs := startDaemon(t, cmd, addr)
+	for _, user := range []string{"initial", "retry"} {
+		client, err := ssh.Dial("tcp", addr, &ssh.ClientConfig{User: user, HostKeyCallback: ssh.FixedHostKey(key.PublicKey())})
+		if err == nil {
+			client.Close()
+			t.Fatalf("%s: method discovery error permitted login", user)
+		}
+		event := peerReceive(t, failed)
+		if event.Meta.UserName != user || event.Method != "route.auth" || event.Upstream || len(event.Meta.Metadata) != 0 {
+			t.Fatalf("%s: unexpected discovery failure: %v", user, event)
+		}
+		wire, err := proto.Marshal(event)
+		if err != nil || bytes.Contains(wire, []byte(private)) || strings.Contains(logs.text(), private) {
+			t.Fatal("private discovery state appeared in an event or logs")
+		}
+	}
+}
+
+func TestPeerLoginGraceOutcomes(t *testing.T) {
+	key, keyPath := daemonHostKey(t)
+	wait := make(chan struct{})
+	defer close(wait)
+	stalled, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stalled.Close()
+	upstream := peerSSHServer(t, key, &ssh.ServerConfig{PasswordCallback: func(ssh.ConnMetadata, []byte) (*ssh.Permissions, error) {
+		<-wait
+		return nil, nil
+	}})
+	type outcome struct {
+		auth  *libplugin.AuthFailureEvent
+		setup string
+	}
+	events := make(chan outcome, 8)
+	plugin := servePlugin(t, libplugin.SshPiperPluginConfig{
+		Peer: &libplugin.PeerConfig{
+			Challenge: func(meta *libplugin.ConnMeta, _ libplugin.KeyboardInteractiveChallenge) error {
+				if meta.UserName == "challenge" {
+					<-wait
+				}
+				return nil
+			},
+			Lookup:     func(*libplugin.ConnMeta) (libplugin.RouteDecision, error) { return libplugin.RouteDecision_CLAIM, nil },
+			AuthFailed: func(e *libplugin.AuthFailureEvent) { events <- outcome{auth: e} },
+		},
+		PasswordCallback: func(meta libplugin.ConnMetadata, _ []byte) (*libplugin.Upstream, error) {
+			if meta.User() == "claimant" {
+				<-wait
+			}
+			if meta.User() == "upstream-auth" {
+				return &libplugin.Upstream{Uri: "tcp://" + upstream, Auth: libplugin.CreatePasswordAuth([]byte("test-secret"))}, nil
+			}
+			return &libplugin.Upstream{Uri: "tcp://" + stalled.Addr().String()}, nil
+		},
+		PipeCreateErrorCallback: func(addr string, _ error) { events <- outcome{setup: addr} },
+	})
+	cmd, addr := peerDaemon(t, keyPath, plugin)
+	cmd.Env = append(os.Environ(), "SSHPIPERD_LOGIN_GRACE_TIME=2s")
+	startDaemon(t, cmd, addr)
+	if peerReceive(t, events).setup == "" {
+		t.Fatal("transport readiness probe did not report a setup failure")
+	}
+	for _, tc := range []struct{ user, method string }{{"challenge", "auth.challenge"}, {"claimant", "password"}, {"upstream-auth", "password"}, {"upstream-setup", ""}} {
+		client, err := ssh.Dial("tcp", addr, &ssh.ClientConfig{
+			User: tc.user, HostKeyCallback: ssh.FixedHostKey(key.PublicKey()),
+			Auth: []ssh.AuthMethod{
+				ssh.KeyboardInteractive(func(_, _ string, _ []string, _ []bool) ([]string, error) { return nil, nil }),
+				ssh.Password("test-secret"),
+			},
+		})
+		if err == nil {
+			client.Close()
+			t.Fatalf("%s: stalled login succeeded", tc.user)
+		}
+		notice := peerReceive(t, events)
+		if tc.method == "" {
+			if notice.setup == "" {
+				t.Fatalf("%s: expected upstream setup failure, got %v", tc.user, notice.auth)
+			}
+			continue
+		}
+		e := notice.auth
+		if e == nil || e.Method != tc.method || e.Upstream != (tc.user == "upstream-auth") || e.Meta.UserName != tc.user || e.Meta.UniqId == "" ||
+			len(e.Meta.Metadata) != 0 || e.Meta.GetAuthContext().VerifiedByInstance("grpc") != (tc.user != "challenge") {
+			t.Fatalf("%s: unexpected login grace outcome: auth=%v setup=%q", tc.user, e, notice.setup)
+		}
 	}
 }
 

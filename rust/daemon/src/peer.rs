@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -13,12 +13,14 @@ use tokio::{
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::transport::Channel;
 
+use crate::admin::ActiveSessions;
 use crate::proto::plugin::{host_request::Operation, plugin_v2_client::PluginV2Client, *};
 
 pub(crate) const RPC_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_VALUE: usize = 64 * 1024;
 const MAX_STORE: usize = 4 * 1024 * 1024;
 const MAX_KEYS: usize = 4096;
+const OUTCOME_CAPACITY: usize = 256;
 
 #[derive(Clone)]
 pub enum Event {
@@ -39,54 +41,184 @@ impl Event {
     }
 }
 
-// A subscriber cannot hold open a login, reorder its lifecycle events, or
-// turn an accepted login into a denial by failing or timing out.
+#[derive(Default)]
+struct Pending {
+    queue: VecDeque<Event>,
+    gap: Option<OutcomeGap>,
+}
+
+impl Pending {
+    fn push(&mut self, event: &Event) {
+        if self.gap.is_none() && self.queue.len() < OUTCOME_CAPACITY {
+            self.queue.push_back(event.clone());
+            return;
+        }
+        // Once a gap opens, fold the entire suffix until the worker takes it:
+        // no later incremental update can overtake its recovery.
+        let gap = self.gap.get_or_insert_with(OutcomeGap::default);
+        let (counter, source) = match event {
+            Event::Started(_) => (&mut gap.started, None),
+            Event::Closed(_) => (&mut gap.closed, None),
+            Event::CreateFailed(source) => (&mut gap.create_failed, Some(source.as_str())),
+            Event::AuthFailed(failure) => (
+                &mut gap.auth_failed,
+                failure.meta.as_ref().map(|m| m.from_addr.as_str()),
+            ),
+        };
+        *counter = counter.saturating_add(1);
+        if matches!(event, Event::AuthFailed(_) | Event::CreateFailed(_)) {
+            if let Some(addr) = source.and_then(|s| s.parse::<std::net::SocketAddr>().ok()) {
+                let ip = addr.ip().to_string();
+                if gap.failures_by_ip.len() < OUTCOME_CAPACITY
+                    || gap.failures_by_ip.contains_key(&ip)
+                {
+                    let count = gap.failures_by_ip.entry(ip).or_default();
+                    *count = count.saturating_add(1);
+                    return;
+                }
+                // Retain lower bounds for frequent sources, not just the
+                // first 256 IPs. Never charge an unidentified failure to an IP.
+                gap.failures_by_ip.retain(|_, count| {
+                    *count -= 1;
+                    *count != 0
+                });
+                gap.unattributed_failures = gap
+                    .unattributed_failures
+                    .saturating_add(OUTCOME_CAPACITY as u64);
+            }
+            gap.unattributed_failures = gap.unattributed_failures.saturating_add(1);
+        }
+    }
+
+    fn pop(&mut self) -> Option<Delivery> {
+        self.queue
+            .pop_front()
+            .map(Delivery::Event)
+            .or_else(|| self.gap.take().map(Delivery::Gap))
+    }
+}
+
+enum Delivery {
+    Event(Event),
+    Gap(OutcomeGap),
+}
+
+impl Delivery {
+    async fn send(
+        self,
+        id: &str,
+        peer: &mut PluginV2Client<Channel>,
+        client: &mut crate::plugin::Client,
+        active: Option<&ActiveSessions>,
+    ) -> Result<(), tonic::Status> {
+        match self {
+            Self::Event(Event::AuthFailed(event)) => {
+                peer.auth_failed(event).await?;
+            }
+            Self::Event(Event::CreateFailed(from_addr)) => {
+                client
+                    .pipe_create_error_notice(PipeCreateErrorNoticeRequest {
+                        from_addr,
+                        error: "pipe setup failed".into(),
+                    })
+                    .await?;
+            }
+            Self::Event(Event::Started(meta)) => {
+                client
+                    .pipe_start_notice(PipeStartNoticeRequest { meta: Some(meta) })
+                    .await?;
+            }
+            Self::Event(Event::Closed(meta)) => {
+                client
+                    .pipe_error_notice(PipeErrorNoticeRequest {
+                        meta: Some(meta),
+                        error: "pipe closed".into(),
+                    })
+                    .await?;
+            }
+            Self::Gap(gap) => {
+                let inventory = active
+                    .filter(|_| gap.started != 0 || gap.closed != 0)
+                    .cloned();
+                tracing::warn!(
+                    plugin = id,
+                    auth_failed = gap.auth_failed,
+                    create_failed = gap.create_failed,
+                    started = gap.started,
+                    closed = gap.closed,
+                    unattributed = gap.unattributed_failures,
+                    "recovering subscriber outcome gap"
+                );
+                let stream = async_stream::stream! {
+                    use outcome_recovery::Item;
+                    yield OutcomeRecovery { item: Some(Item::Gap(gap)) };
+                    if let Some(active) = inventory {
+                        let mut after = String::new();
+                        while let Some(meta) = active.next_after(&after) {
+                            after.clone_from(&meta.uniq_id);
+                            yield OutcomeRecovery { item: Some(Item::OpenPipe(meta)) };
+                        }
+                    }
+                };
+                peer.recover(stream).await?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct Events {
+    pending: Arc<parking_lot::Mutex<Pending>>,
+    wake: mpsc::Sender<()>,
+}
+
+impl Events {
+    pub(crate) fn push(&self, event: &Event) {
+        self.pending.lock().push(event);
+        // One wakeup is enough: the worker drains and checks under the lock.
+        let _ = self.wake.try_send(());
+    }
+}
+
 pub(crate) fn events(
     id: String,
     channel: Channel,
+    active: Option<ActiveSessions>,
     tasks: &mut JoinSet<Result<()>>,
-) -> mpsc::Sender<Event> {
-    let (tx, mut rx) = mpsc::channel(256);
+) -> Events {
+    let (wake, mut rx) = mpsc::channel(1);
+    let pending = Arc::new(parking_lot::Mutex::new(Pending::default()));
+    let events = Events {
+        pending: pending.clone(),
+        wake,
+    };
     tasks.spawn(async move {
         let mut peer = PluginV2Client::new(channel.clone());
         let mut client = ssh_piper_plugin_client::SshPiperPluginClient::new(channel);
-        while let Some(event) = rx.recv().await {
-            let deliver = async {
-                match event {
-                    Event::AuthFailed(event) => {
-                        peer.auth_failed(event).await?;
+        while rx.recv().await.is_some() {
+            loop {
+                let delivery = pending.lock().pop();
+                let Some(delivery) = delivery else { break };
+                // The Go callback may ignore cancellation. This worker, not
+                // the login, must wait for its acknowledgement before the next.
+                let rpc = delivery.send(&id, &mut peer, &mut client, active.as_ref());
+                tokio::pin!(rpc);
+                let result = match timeout(RPC_TIMEOUT, &mut rpc).await {
+                    Ok(result) => result,
+                    Err(_) => {
+                        tracing::warn!(plugin = id, "outcome callback still running; waiting for acknowledgement");
+                        rpc.await
                     }
-                    Event::CreateFailed(from_addr) => {
-                        client
-                            .pipe_create_error_notice(PipeCreateErrorNoticeRequest {
-                                from_addr,
-                                error: "pipe setup failed".into(),
-                            })
-                            .await?;
-                    }
-                    Event::Started(meta) => {
-                        client
-                            .pipe_start_notice(PipeStartNoticeRequest { meta: Some(meta) })
-                            .await?;
-                    }
-                    Event::Closed(meta) => {
-                        client
-                            .pipe_error_notice(PipeErrorNoticeRequest {
-                                meta: Some(meta),
-                                error: "pipe closed".into(),
-                            })
-                            .await?;
-                    }
+                };
+                if let Err(error) = result {
+                    tracing::warn!(plugin = id, code = ?error.code(), "outcome notification failed");
                 }
-                Ok::<_, tonic::Status>(())
-            };
-            if !matches!(timeout(RPC_TIMEOUT, deliver).await, Ok(Ok(()))) {
-                tracing::warn!(plugin = id, "outcome notification failed");
             }
         }
         Ok(())
     });
-    tx
+    events
 }
 
 pub(crate) fn validate(id: &str, reg: &Registration, previous: &[AcceptedPeer]) -> Result<()> {
@@ -281,7 +413,8 @@ pub(crate) async fn start_bus(
     tasks: &mut JoinSet<Result<()>>,
 ) -> Result<()> {
     let mut subscribers = Vec::new();
-    for (id, channel, reg) in &peers {
+    let mut hosts = Vec::new();
+    for (id, channel, reg) in peers {
         let (queue, mut rx) = mpsc::channel(32);
         subscribers.push(Subscriber {
             id: id.clone(),
@@ -289,8 +422,15 @@ pub(crate) async fn start_bus(
             queue,
         });
         let mut client = PluginV2Client::new(channel.clone());
-        let id = id.clone();
+        let initialized = reg.host_stream.then(|| {
+            let (ready, initialized) = oneshot::channel();
+            hosts.push((id.clone(), channel, ready));
+            initialized
+        });
         tasks.spawn(async move {
+            if let Some(initialized) = initialized {
+                initialized.await?;
+            }
             while let Some(message) = rx.recv().await {
                 if !matches!(
                     timeout(RPC_TIMEOUT, client.deliver(message)).await,
@@ -307,10 +447,7 @@ pub(crate) async fn start_bus(
         global,
     });
     let mut startup = Vec::new();
-    for (id, channel, reg) in peers {
-        if !reg.host_stream {
-            continue;
-        }
+    for (id, channel, initialized) in hosts {
         let bus = bus.clone();
         let (ready, started) = oneshot::channel();
         startup.push((id.clone(), started));
@@ -320,7 +457,7 @@ pub(crate) async fn start_bus(
                 .host(ReceiverStream::new(rx))
                 .await?
                 .into_inner();
-            let mut ready = Some(ready);
+            let mut ready = Some((ready, initialized));
             while let Some(req) = requests.message().await? {
                 let op = req.operation.context("missing host operation")?;
                 let started = if matches!(op, Operation::Ready(_)) {
@@ -337,7 +474,8 @@ pub(crate) async fn start_bus(
                     })
                 };
                 tx.send(reply).await?;
-                if let Some(done) = started {
+                if let Some((done, initialized)) = started {
+                    let _ = initialized.send(());
                     let _ = done.send(());
                 }
             }
@@ -356,6 +494,51 @@ pub(crate) async fn start_bus(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overflow_is_a_bounded_ordered_suffix_with_failure_lower_bounds() {
+        let mut pending = Pending::default();
+        for _ in 0..OUTCOME_CAPACITY {
+            pending.push(&Event::Started(ConnMeta::default()));
+        }
+        pending.push(&Event::Closed(ConnMeta::default()));
+        assert!(matches!(
+            pending.pop(),
+            Some(Delivery::Event(Event::Started(_)))
+        ));
+        for i in 0..=OUTCOME_CAPACITY {
+            pending.push(&Event::CreateFailed(format!("[2001:db8::{i:x}]:22")));
+        }
+        for port in [1, 2] {
+            pending.push(&Event::AuthFailed(AuthFailureEvent {
+                meta: Some(ConnMeta {
+                    from_addr: format!("127.0.0.1:{port}"),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }));
+        }
+        for _ in 1..OUTCOME_CAPACITY {
+            assert!(matches!(
+                pending.pop(),
+                Some(Delivery::Event(Event::Started(_)))
+            ));
+        }
+        let Some(Delivery::Gap(gap)) = pending.pop() else {
+            panic!("missing recovery")
+        };
+        assert_eq!(gap.closed, 1);
+        assert_eq!(gap.create_failed, OUTCOME_CAPACITY as u64 + 1);
+        assert_eq!(gap.auth_failed, 2);
+        assert_eq!(gap.failures_by_ip["127.0.0.1"], 2);
+        assert_eq!(gap.unattributed_failures, OUTCOME_CAPACITY as u64 + 1);
+        pending.push(&Event::Closed(ConnMeta::default()));
+        assert!(matches!(
+            pending.pop(),
+            Some(Delivery::Event(Event::Closed(_)))
+        ));
+        assert!(pending.pop().is_none());
+    }
 
     #[test]
     fn invalid_registrations_fail_before_dispatch() {

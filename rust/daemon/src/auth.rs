@@ -221,11 +221,25 @@ fn request(user: &str, method: &str) -> Vec<u8> {
 
 async fn failure(
     downstream: &mut Ssh,
+    plugins: &[Plugin],
     plugin: &Plugin,
     meta: &ConnMeta,
     partial: bool,
 ) -> Result<()> {
-    send_methods(downstream, &plugin.methods(meta).await?.join(","), partial).await
+    let methods = route_methods(plugins, plugin, meta).await?;
+    send_methods(downstream, &methods.join(","), partial).await
+}
+
+async fn route_methods(
+    plugins: &[Plugin],
+    plugin: &Plugin,
+    meta: &ConnMeta,
+) -> Result<Vec<&'static str>> {
+    plugin.methods(meta).await.inspect_err(|_| {
+        if plugin.peer {
+            auth_failed(plugins, meta, "route.auth", None);
+        }
+    })
 }
 
 async fn send_methods(downstream: &mut Ssh, methods: &str, partial: bool) -> Result<()> {
@@ -258,15 +272,20 @@ fn auth_failed(
     plugins: &[Plugin],
     meta: &ConnMeta,
     method: &str,
-    upstream: Option<&UpstreamAuthFailure>,
+    upstream_methods: Option<Vec<i32>>,
 ) {
     let event = Event::AuthFailed(AuthFailureEvent {
-        meta: Some(meta.clone()),
+        // Retry metadata is private to the claimant, including during method discovery.
+        meta: Some(ConnMeta {
+            user_name: meta.user_name.clone(),
+            from_addr: meta.from_addr.clone(),
+            uniq_id: meta.uniq_id.clone(),
+            auth_context: meta.auth_context.clone(),
+            ..Default::default()
+        }),
         method: method.to_owned(),
-        upstream: upstream.is_some(),
-        allowed_methods: upstream
-            .map(UpstreamAuthFailure::allowed_methods)
-            .unwrap_or_default(),
+        upstream: upstream_methods.is_some(),
+        allowed_methods: upstream_methods.unwrap_or_default(),
     });
     for plugin in plugins {
         plugin.notify(&event);
@@ -295,14 +314,106 @@ async fn lookup(plugins: &[Plugin], meta: &ConnMeta) -> Result<usize> {
     bail!("no route for requested user")
 }
 
-pub async fn authenticate(
-    downstream: Ssh,
-    plugins: &[Plugin],
-    source: &str,
-    config: &Config,
-) -> Result<Authenticated> {
-    let result = authenticate_inner(downstream, plugins, source, config).await;
-    if plugins.first().is_some_and(|p| p.peer) {
+#[derive(Default)]
+enum LoginPhase {
+    #[default]
+    Setup,
+    Downstream(&'static str),
+    Upstream(&'static str),
+}
+
+#[derive(Default)]
+struct Subject {
+    meta: ConnMeta,
+    claimant: Option<usize>,
+    cached_key: Option<(String, Vec<u8>, Upstream)>,
+    owner_metadata: HashMap<String, String>,
+}
+
+#[derive(Default)]
+pub struct Login {
+    phase: LoginPhase,
+    subject: Option<Subject>,
+}
+
+#[derive(Debug, PartialEq)]
+enum PendingChecks {
+    NewSubject,
+    ChallengeAndLookup,
+    None,
+}
+
+impl Login {
+    fn select_subject(&mut self, user: String, source: &str, peer: bool) -> Result<PendingChecks> {
+        let uniq_id = match &self.subject {
+            Some(subject) if subject.meta.user_name == user => {
+                return Ok(if peer && subject.claimant.is_none() {
+                    PendingChecks::ChallengeAndLookup
+                } else {
+                    PendingChecks::None
+                });
+            }
+            Some(_) if !peer => bail!("username changed during authentication"),
+            Some(subject) => subject.meta.uniq_id.clone(),
+            None => uuid::Uuid::new_v4().to_string(),
+        };
+        self.subject = Some(Subject {
+            meta: ConnMeta {
+                user_name: user,
+                from_addr: source.to_owned(),
+                uniq_id,
+                metadata: HashMap::new(),
+                auth_context: peer.then(AuthContext::default),
+            },
+            ..Default::default()
+        });
+        Ok(PendingChecks::NewSubject)
+    }
+
+    pub fn timed_out(
+        &self,
+        plugins: &[Plugin],
+        source: &str,
+        error: tokio::time::error::Elapsed,
+    ) -> anyhow::Error {
+        if plugins.first().is_none_or(|p| !p.peer) {
+            return error.into();
+        }
+        let (method, upstream) = match self.phase {
+            LoginPhase::Setup => return error.into(),
+            LoginPhase::Downstream(method) => (method, None),
+            LoginPhase::Upstream(method) => (method, Some(Vec::new())),
+        };
+        let anonymous;
+        let meta = match &self.subject {
+            Some(subject) => &subject.meta,
+            None => {
+                anonymous = ConnMeta {
+                    from_addr: source.to_owned(),
+                    uniq_id: uuid::Uuid::new_v4().to_string(),
+                    auth_context: Some(AuthContext::default()),
+                    ..Default::default()
+                };
+                &anonymous
+            }
+        };
+        auth_failed(plugins, meta, method, upstream);
+        LoginRejected.into()
+    }
+
+    pub async fn authenticate(
+        &mut self,
+        downstream: Ssh,
+        plugins: &[Plugin],
+        source: &str,
+        config: &Config,
+    ) -> Result<Authenticated> {
+        self.subject = None;
+        self.phase = LoginPhase::Downstream("ssh-userauth");
+        let result = authenticate_inner(self, downstream, plugins, source, config).await;
+        if !plugins.first().is_some_and(|p| p.peer) {
+            return result;
+        }
         // Plugin status text can contain credentials. Do not send it to
         // subscribers or logs, or report an auth rejection as a setup error.
         result.map_err(|e| {
@@ -312,12 +423,22 @@ pub async fn authenticate(
                 LoginRejected.into()
             }
         })
-    } else {
-        result
     }
 }
 
+pub async fn authenticate(
+    downstream: Ssh,
+    plugins: &[Plugin],
+    source: &str,
+    config: &Config,
+) -> Result<Authenticated> {
+    Login::default()
+        .authenticate(downstream, plugins, source, config)
+        .await
+}
+
 async fn authenticate_inner(
+    login: &mut Login,
     mut downstream: Ssh,
     plugins: &[Plugin],
     source: &str,
@@ -348,14 +469,9 @@ async fn authenticate_inner(
     let mut accept = vec![6];
     string(&mut accept, b"ssh-userauth");
     downstream.send(accept.into()).await?;
-    let mut meta: Option<ConnMeta> = None;
-    let mut index = 0;
     let mut failures = 0;
-    let mut cached_key: Option<(String, Vec<u8>, Upstream)> = None;
     let mut banners = Banners::default();
     let peer = plugins.first().is_some_and(|p| p.peer);
-    let mut claimed = false;
-    let mut owner_metadata = HashMap::new();
     loop {
         if failures >= 6 {
             bail!("too many authentication failures");
@@ -373,58 +489,55 @@ async fn authenticate_inner(
         if reader.string()? != b"ssh-connection" {
             bail!("unsupported SSH authentication service");
         }
-        let method = reader.text()?.to_owned();
+        let mut method = reader.text()?;
+        let first_subject = login.subject.is_none();
+        let checks = login.select_subject(user, source, peer)?;
+        let Subject {
+            meta,
+            claimant,
+            cached_key,
+            owner_metadata,
+        } = login
+            .subject
+            .as_mut()
+            .context("missing connection metadata")?;
         if method != "publickey" {
-            cached_key = None;
+            *cached_key = None;
         }
-        if meta.is_none() || (peer && meta.as_ref().is_some_and(|m| m.user_name != user)) {
-            claimed = false;
-            cached_key = None;
-            owner_metadata.clear();
-            let connection = ConnMeta {
-                user_name: user.clone(),
-                from_addr: source.to_owned(),
-                uniq_id: meta
-                    .as_ref()
-                    .map(|m| m.uniq_id.clone())
-                    .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
-                metadata: HashMap::new(),
-                auth_context: peer.then(AuthContext::default),
-            };
+        if checks == PendingChecks::NewSubject {
+            login.phase = LoginPhase::Downstream("connection.check");
             for plugin in plugins {
                 if plugin.has("NewConnection") {
                     let result = plugin
                         .client()
                         .new_connection(NewConnectionRequest {
-                            meta: Some(connection.clone()),
+                            meta: Some(meta.clone()),
                         })
                         .await;
                     if peer && result.is_err() {
-                        auth_failed(plugins, &connection, "connection.check", None);
+                        auth_failed(plugins, meta, "connection.check", None);
                     }
                     result?;
                 }
             }
-            if meta.is_none() {
+            if first_subject {
+                login.phase = LoginPhase::Downstream("auth.banner");
                 let banner = if peer {
                     plugins
                         .iter()
                         .find(|p| p.has("auth.banner"))
                         .unwrap_or(&plugins[0])
                 } else {
-                    &plugins[index]
+                    &plugins[0]
                 };
-                plugin_banner(&mut downstream, banner, &connection, config).await?;
+                plugin_banner(&mut downstream, banner, meta, config).await?;
             }
-            meta = Some(connection);
         }
-        let meta = meta.as_mut().context("missing connection metadata")?;
-        if meta.user_name != user {
-            bail!("username changed during authentication");
-        }
-        if peer && !claimed {
-            let challenged = plugins.iter().any(|p| p.has("auth.challenge"));
+        let mut challenged = false;
+        if peer && checks != PendingChecks::None {
+            challenged = plugins.iter().any(|p| p.has("auth.challenge"));
             if challenged {
+                login.phase = LoginPhase::Downstream("auth.challenge");
                 if method != "keyboard-interactive" {
                     if method != "none" {
                         failures += 1;
@@ -432,10 +545,9 @@ async fn authenticate_inner(
                     send_methods(&mut downstream, "keyboard-interactive", false).await?;
                     continue;
                 }
-                let mut input = Reader(reader.0);
-                input.string()?;
-                input.string()?;
-                input.end()?;
+                reader.string()?;
+                reader.string()?;
+                Reader(reader.0).end()?;
             }
             for challenge in plugins {
                 if !challenge.has("auth.challenge") {
@@ -453,44 +565,53 @@ async fn authenticate_inner(
                     .verified_by
                     .push(challenge.name.clone());
             }
-            index = match lookup(plugins, meta).await {
+            login.phase = LoginPhase::Downstream("route.lookup");
+            *claimant = Some(match lookup(plugins, meta).await {
                 Ok(index) => index,
                 Err(err) => {
                     auth_failed(plugins, meta, "route.lookup", None);
                     send_methods(&mut downstream, "", false).await?;
                     return Err(err);
                 }
-            };
-            claimed = true;
-            if challenged {
-                failure(&mut downstream, &plugins[index], meta, true).await?;
-                continue;
-            }
+            });
         }
+        let index = claimant.unwrap_or(0);
         let plugin = &plugins[index];
+        login.phase = LoginPhase::Downstream("route.auth");
         // Legacy route retries can carry state (e.g. workingdir TOTP). Keep
         // it private to the claimant; the shared AuthContext stays read-only.
         let mut owner_view;
         let route_meta = if peer && !owner_metadata.is_empty() {
             owner_view = meta.clone();
-            owner_view.metadata.clone_from(&owner_metadata);
+            owner_view.metadata.clone_from(owner_metadata);
             &owner_view
         } else {
             &*meta
         };
-        if !plugin.methods(route_meta).await?.contains(&method.as_str()) {
+        let methods = route_methods(plugins, plugin, route_meta).await?;
+        if challenged {
+            if plugin.has("NoneAuth") && methods.contains(&"none") {
+                // SSH clients normally try "none" only before the first challenge.
+                method = "none";
+            } else {
+                send_methods(&mut downstream, &methods.join(","), true).await?;
+                continue;
+            }
+        }
+        let Some(method) = methods.iter().copied().find(|allowed| *allowed == method) else {
             if method != "none" {
                 failures += 1;
                 if peer {
                     auth_failed(plugins, meta, "unsupported method", None);
                 }
             }
-            failure(&mut downstream, plugin, route_meta, false).await?;
+            failure(&mut downstream, plugins, plugin, route_meta, false).await?;
             continue;
-        }
+        };
+        login.phase = LoginPhase::Downstream(method);
         let result: Result<Option<Upstream>> = async {
             let meta = route_meta;
-            match method.as_str() {
+            match method {
                 "none" if plugin.has("NoneAuth") => {
                     reader.end()?;
                     Ok(plugin
@@ -503,7 +624,7 @@ async fn authenticate_inner(
                         .upstream)
                 }
                 "password" if plugin.has("PasswordAuth") => {
-                    cached_key = None;
+                    *cached_key = None;
                     if reader.boolean()? {
                         bail!("password changes are not supported");
                     }
@@ -582,13 +703,13 @@ async fn authenticate_inner(
                         string(&mut reply, algorithm.as_bytes());
                         string(&mut reply, &encoded);
                         downstream.send(reply.into()).await?;
-                        cached_key = Some((algorithm, encoded, upstream));
+                        *cached_key = Some((algorithm, encoded, upstream));
                         return Ok(None);
                     }
                     Ok(Some(upstream))
                 }
                 "keyboard-interactive" if plugin.has("KeyboardInteractiveAuth") => {
-                    cached_key = None;
+                    *cached_key = None;
                     reader.string()?;
                     reader.string()?;
                     reader.end()?;
@@ -602,26 +723,27 @@ async fn authenticate_inner(
             }
         }
         .await;
+        login.phase = LoginPhase::Downstream("route.auth");
         let upstream = match result {
             Ok(Some(upstream)) => upstream,
             Ok(None) if cached_key.is_some() => continue,
             Ok(None) => {
                 tracing::warn!(plugin = plugin.name, "plugin returned no upstream");
                 if peer {
-                    auth_failed(plugins, meta, &method, None);
+                    auth_failed(plugins, meta, method, None);
                 }
                 failures += 1;
-                failure(&mut downstream, plugin, route_meta, false).await?;
+                failure(&mut downstream, plugins, plugin, route_meta, false).await?;
                 continue;
             }
             Err(error) => {
                 if peer {
-                    auth_failed(plugins, meta, &method, None);
+                    auth_failed(plugins, meta, method, None);
                 } else {
                     tracing::warn!(plugin = plugin.name, %error, "downstream authentication failed");
                 }
                 failures += 1;
-                failure(&mut downstream, plugin, route_meta, false).await?;
+                failure(&mut downstream, plugins, plugin, route_meta, false).await?;
                 continue;
             }
         };
@@ -634,23 +756,23 @@ async fn authenticate_inner(
                     bail!("plugin requested next plugin beyond end of chain");
                 }
                 meta.metadata.extend(next.meta.clone());
-                index += 1;
-                cached_key = None;
-                plugin_banner(&mut downstream, &plugins[index], meta, config).await?;
-                failure(&mut downstream, &plugins[index], meta, true).await?;
+                *claimant = Some(index + 1);
+                *cached_key = None;
+                plugin_banner(&mut downstream, &plugins[index + 1], meta, config).await?;
+                failure(&mut downstream, plugins, &plugins[index + 1], meta, true).await?;
             }
             Some(upstream::Auth::RetryCurrentPlugin(retry)) => {
                 if peer {
                     owner_metadata.extend(retry.meta.clone());
                     let mut view = meta.clone();
-                    view.metadata.clone_from(&owner_metadata);
+                    view.metadata.clone_from(owner_metadata);
                     failures += 1;
-                    failure(&mut downstream, plugin, &view, false).await?;
+                    failure(&mut downstream, plugins, plugin, &view, false).await?;
                     continue;
                 }
                 meta.metadata.extend(retry.meta.clone());
                 failures += 1;
-                failure(&mut downstream, plugin, meta, false).await?;
+                failure(&mut downstream, plugins, plugin, meta, false).await?;
             }
             _ => match connect_upstream(
                 &mut downstream,
@@ -659,10 +781,12 @@ async fn authenticate_inner(
                 &upstream,
                 &mut banners,
                 config,
+                &mut login.phase,
             )
             .await
             {
                 Ok((up, upstream_addr, upstream_user)) => {
+                    login.phase = LoginPhase::Setup;
                     downstream.send(Bytes::from_static(&[52])).await?;
                     return Ok(Authenticated {
                         downstream,
@@ -676,12 +800,19 @@ async fn authenticate_inner(
                 Err(error) => {
                     if peer {
                         let Some(rejected) = error.downcast_ref::<UpstreamAuthFailure>() else {
+                            login.phase = LoginPhase::Setup;
                             send_methods(&mut downstream, "", false).await?;
                             return Err(PipeSetupFailed.into());
                         };
-                        auth_failed(plugins, meta, &rejected.method, Some(rejected));
+                        login.phase = LoginPhase::Downstream("route.auth");
+                        auth_failed(
+                            plugins,
+                            meta,
+                            &rejected.method,
+                            Some(rejected.allowed_methods()),
+                        );
                         failures += 1;
-                        failure(&mut downstream, plugin, route_meta, false).await?;
+                        failure(&mut downstream, plugins, plugin, route_meta, false).await?;
                         continue;
                     }
                     tracing::warn!(%error, "upstream authentication failed");
@@ -706,7 +837,7 @@ async fn authenticate_inner(
                         }
                     }
                     failures += 1;
-                    failure(&mut downstream, plugin, meta, false).await?;
+                    failure(&mut downstream, plugins, plugin, meta, false).await?;
                 }
             },
         }
@@ -813,7 +944,9 @@ async fn connect_upstream(
     selected: &Upstream,
     banners: &mut Banners,
     config: &Config,
+    phase: &mut LoginPhase,
 ) -> Result<(Ssh, String, String)> {
+    *phase = LoginPhase::Setup;
     let uri = if selected.uri.is_empty() {
         let port = if selected.port == 0 {
             22
@@ -900,6 +1033,7 @@ async fn connect_upstream(
     } else {
         &selected.user_name
     };
+    *phase = LoginPhase::Upstream("none");
     upstream.send(request(user, "none").into()).await?;
     let packet = upstream_packet(
         &mut upstream,
@@ -925,6 +1059,7 @@ async fn connect_upstream(
         }
         .into());
     }
+    *phase = LoginPhase::Upstream(method);
     let mut packet = match &selected.auth {
         Some(upstream::Auth::Password(password)) => {
             let mut packet = request(user, "password");
@@ -1046,6 +1181,52 @@ fn public_key_request(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changing_subject_restarts_checks_challenges_and_lookup() {
+        let mut login = Login::default();
+        let source = "127.0.0.1:22";
+        let checks = |login: &mut Login, user: &str| {
+            login.select_subject(user.to_owned(), source, true).unwrap()
+        };
+
+        assert_eq!(checks(&mut login, "alice"), PendingChecks::NewSubject);
+        assert_eq!(
+            checks(&mut login, "alice"),
+            PendingChecks::ChallengeAndLookup
+        );
+        let alice = login.subject.as_mut().unwrap();
+        let connection = alice.meta.uniq_id.clone();
+        alice
+            .meta
+            .auth_context
+            .as_mut()
+            .unwrap()
+            .verified_by
+            .push("otp".into());
+        alice.claimant = Some(1);
+        alice.cached_key = Some(("ssh-ed25519".into(), vec![1], Upstream::default()));
+        alice
+            .owner_metadata
+            .insert("retry".into(), "alice only".into());
+        assert_eq!(checks(&mut login, "alice"), PendingChecks::None);
+
+        assert_eq!(checks(&mut login, "bob"), PendingChecks::NewSubject);
+        assert_eq!(checks(&mut login, "bob"), PendingChecks::ChallengeAndLookup);
+        let bob = login.subject.as_ref().unwrap();
+        assert_eq!(bob.meta.uniq_id, connection);
+        assert_eq!(bob.meta.user_name, "bob");
+        assert!(bob
+            .meta
+            .auth_context
+            .as_ref()
+            .unwrap()
+            .verified_by
+            .is_empty());
+        assert!(bob.claimant.is_none());
+        assert!(bob.cached_key.is_none());
+        assert!(bob.owner_metadata.is_empty());
+    }
 
     #[test]
     fn upstream_signature_extensions_select_supported_algorithms() {
