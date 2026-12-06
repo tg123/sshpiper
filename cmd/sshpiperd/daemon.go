@@ -6,11 +6,13 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -59,7 +61,7 @@ type daemon struct {
 	adminRegistry *admin.Registry
 }
 
-func generateSshKey(keyfile, keyType string) error {
+func generateSshKey(keyfile, keyType string, overwrite bool) error {
 	var privateKey any
 	var err error
 	switch keyType {
@@ -81,7 +83,121 @@ func generateSshKey(keyfile, keyType string) error {
 
 	privateKeyBytes := pem.EncodeToMemory(privateKeyPEM)
 
-	return os.WriteFile(keyfile, privateKeyBytes, 0o600)
+	if overwrite {
+		return os.WriteFile(keyfile, privateKeyBytes, 0o600)
+	}
+	f, err := os.OpenFile(keyfile, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(privateKeyBytes)
+	if err := errors.Join(err, f.Close()); err != nil {
+		return errors.Join(err, os.Remove(keyfile))
+	}
+	return nil
+}
+
+func hostKeyGenerationTypes(value string) ([]string, error) {
+	var types []string
+	if value != "" {
+		for item := range strings.SplitSeq(value, ",") {
+			typ := strings.TrimSpace(item)
+			switch typ {
+			case "ed25519", ssh.KeyAlgoMLDSA44Ed25519:
+				if !slices.Contains(types, typ) {
+					types = append(types, typ)
+				}
+			default:
+				return nil, fmt.Errorf("unknown server-key-generate-type %q", typ)
+			}
+		}
+	}
+	return types, nil
+}
+
+func defaultHostKeyAlgos(ctx *cli.Context) (map[string]struct{}, error) {
+	values := []string{ssh.KeyAlgoMLDSA44Ed25519, ssh.KeyAlgoED25519}
+	if ctx.IsSet("default-host-key-algos") {
+		values = ctx.StringSlice("default-host-key-algos")
+	}
+	allowed := parseTypeList(values)
+	if len(allowed) == 0 {
+		return nil, errors.New("--default-host-key-algos must specify at least one algorithm")
+	}
+	for algo := range allowed {
+		if algo != ssh.KeyAlgoMLDSA44Ed25519 && algo != ssh.KeyAlgoED25519 {
+			return nil, fmt.Errorf("unsupported --default-host-key-algos value %q (use %s or %s)", algo, ssh.KeyAlgoMLDSA44Ed25519, ssh.KeyAlgoED25519)
+		}
+	}
+	return allowed, nil
+}
+
+func hostKeyFiles(ctx *cli.Context, defaultPair bool, keyTypes []string) ([]string, error) {
+	dir := ctx.String("server-key-dir")
+	pattern := ctx.String("server-key")
+	mode := ctx.String("server-key-generate-mode")
+	if mode == "" {
+		mode = "disable"
+		if defaultPair {
+			mode = "notexist"
+		}
+	}
+	switch mode {
+	case "disable", "notexist", "always":
+	default:
+		return nil, fmt.Errorf("unknown server-key-generate-mode %v", mode)
+	}
+
+	if !defaultPair {
+		if pattern == "" {
+			pattern = filepath.Join(dir, "ssh_host_ed25519_key")
+		}
+		files, err := filepath.Glob(pattern)
+		if err != nil {
+			return nil, err
+		}
+		if mode == "always" || (mode == "notexist" && len(files) == 0) {
+			keyType := "ed25519"
+			if len(keyTypes) == 1 {
+				keyType = keyTypes[0]
+			}
+			slog.Info("generating host key", "keyfile", pattern)
+			if err := generateSshKey(pattern, keyType, mode == "always"); err != nil {
+				return nil, err
+			}
+			return []string{pattern}, nil
+		}
+		return files, nil
+	}
+
+	if mode != "disable" {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return nil, err
+		}
+	}
+	var files []string
+	for _, key := range []struct{ name, typ string }{
+		{"ssh_host_mldsa44_ed25519_key", ssh.KeyAlgoMLDSA44Ed25519},
+		{"ssh_host_ed25519_key", "ed25519"},
+	} {
+		path := filepath.Join(dir, key.name)
+		_, err := os.Lstat(path)
+		missing := errors.Is(err, os.ErrNotExist)
+		if err != nil && !missing {
+			return nil, err
+		}
+		if mode == "disable" && missing {
+			continue
+		}
+		if mode == "always" || missing {
+			slog.Info("generating host key", "keyfile", path)
+			if err := generateSshKey(path, key.typ, mode == "always"); err != nil {
+				return nil, fmt.Errorf("generate host key %s: %w", path, err)
+			}
+		}
+		files = append(files, path)
+	}
+	return files, nil
 }
 
 // certSignerFromBytes parses raw authorized-key bytes into a host certificate
@@ -209,31 +325,26 @@ func loadHostKeys(ctx *cli.Context) ([]ssh.Signer, error) {
 		return []ssh.Signer{private}, nil
 	}
 
-	keyfile := ctx.String("server-key")
-	privateKeyFiles, err := filepath.Glob(keyfile)
+	keyTypes, err := hostKeyGenerationTypes(ctx.String("server-key-generate-type"))
 	if err != nil {
 		return nil, err
 	}
-
-	generate := false
-
-	switch ctx.String("server-key-generate-mode") {
-	case "notexist":
-		generate = len(privateKeyFiles) == 0
-	case "always":
-		generate = true
-	case "disable":
-	default:
-		return nil, fmt.Errorf("unknown server-key-generate-mode %v", ctx.String("server-key-generate-mode"))
+	explicitKeys := ctx.String("server-key") != "" || certPattern != "" || certBase64 != ""
+	if explicitKeys && len(keyTypes) > 1 {
+		return nil, errors.New("multiple --server-key-generate-type values require a managed key directory, not an explicit --server-key or certificate")
 	}
-
-	if generate {
-		slog.Info("generating host key", "keyfile", keyfile)
-		if err := generateSshKey(keyfile, ctx.String("server-key-generate-type")); err != nil {
+	// A single explicitly selected type keeps its historical key file and mode.
+	defaultPair := !explicitKeys && len(keyTypes) != 1
+	var allowed map[string]struct{}
+	if defaultPair {
+		allowed, err = defaultHostKeyAlgos(ctx)
+		if err != nil {
 			return nil, err
 		}
-
-		privateKeyFiles = []string{keyfile}
+	}
+	privateKeyFiles, err := hostKeyFiles(ctx, defaultPair, keyTypes)
+	if err != nil {
+		return nil, err
 	}
 
 	if len(privateKeyFiles) == 0 {
@@ -257,6 +368,11 @@ func loadHostKeys(ctx *cli.Context) ([]ssh.Signer, error) {
 		private, err := ssh.ParsePrivateKey(privateBytes)
 		if err != nil {
 			return nil, fmt.Errorf("failed to parse server key %v: %w", privateKey, err)
+		}
+		if allowed != nil {
+			if _, ok := allowed[private.PublicKey().Type()]; !ok {
+				continue
+			}
 		}
 
 		if certBytes != nil {
@@ -285,6 +401,9 @@ func loadHostKeys(ctx *cli.Context) ([]ssh.Signer, error) {
 		signers = append(signers, private)
 	}
 
+	if len(signers) == 0 {
+		return nil, errors.New("no available host key matches --default-host-key-algos")
+	}
 	return signers, nil
 }
 

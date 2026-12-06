@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/pem"
 	"flag"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -817,5 +818,115 @@ func TestLoadHostKeysGenerateType(t *testing.T) {
 	})
 	if _, err := loadHostKeys(ctx); err == nil || !strings.Contains(err.Error(), "unknown server-key-generate-type") {
 		t.Fatalf("expected unknown type error, got %v", err)
+	}
+}
+
+func TestGenerateHostKeyTypeList(t *testing.T) {
+	dir := t.TempDir()
+	flags := map[string]string{
+		"server-key-dir":           dir,
+		"server-key-generate-type": "ed25519, " + ssh.KeyAlgoMLDSA44Ed25519,
+	}
+	signers, err := loadHostKeys(newTestCLIContext(t, flags))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for _, signer := range signers {
+		got[signer.PublicKey().Type()] = true
+	}
+	if len(signers) != 2 || !got[ssh.KeyAlgoED25519] || !got[ssh.KeyAlgoMLDSA44Ed25519] {
+		t.Fatalf("explicit type list returned %v", got)
+	}
+
+	flags["server-key"] = filepath.Join(dir, "explicit_key")
+	flags["server-key-generate-mode"] = "notexist"
+	if _, err := loadHostKeys(newTestCLIContext(t, flags)); err == nil || !strings.Contains(err.Error(), "multiple --server-key-generate-type") {
+		t.Fatalf("expected a configuration error for two types at one path, got %v", err)
+	}
+	if _, err := os.Stat(flags["server-key"]); !os.IsNotExist(err) {
+		t.Fatalf("explicit file should not have been created, got %v", err)
+	}
+}
+
+func TestDefaultHostKeys(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "ssh")
+	ctx := newTestCLIContext(t, map[string]string{"server-key-dir": dir})
+	load := func() map[string]string {
+		t.Helper()
+		signers, err := loadHostKeys(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys := map[string]string{}
+		for _, signer := range signers {
+			key := signer.PublicKey()
+			keys[key.Type()] = ssh.FingerprintSHA256(key)
+		}
+		if len(signers) != 2 || keys[ssh.KeyAlgoED25519] == "" || keys[ssh.KeyAlgoMLDSA44Ed25519] == "" {
+			t.Fatalf("unexpected default host keys: %v", keys)
+		}
+		return keys
+	}
+
+	first := load()
+	if restart := load(); !maps.Equal(first, restart) {
+		t.Fatalf("restart changed host keys: %v -> %v", first, restart)
+	}
+
+	// An existing Ed25519-only installation must keep its pinned identity.
+	if err := os.Remove(filepath.Join(dir, "ssh_host_mldsa44_ed25519_key")); err != nil {
+		t.Fatal(err)
+	}
+	readOnly := newTestCLIContext(t, map[string]string{"server-key-dir": dir, "server-key-generate-mode": "disable"})
+	signers, err := loadHostKeys(readOnly)
+	if err != nil || len(signers) != 1 || ssh.FingerprintSHA256(signers[0].PublicKey()) != first[ssh.KeyAlgoED25519] {
+		t.Fatalf("disable did not load just the existing identity: %v, %v", signers, err)
+	}
+	if upgraded := load(); upgraded[ssh.KeyAlgoED25519] != first[ssh.KeyAlgoED25519] {
+		t.Fatal("adding the hybrid host key replaced the Ed25519 identity")
+	}
+}
+
+func TestDefaultHostKeyAllowlist(t *testing.T) {
+	dir := t.TempDir()
+	load := func(list, key string) ([]ssh.Signer, error) {
+		t.Helper()
+		set := flag.NewFlagSet("test", flag.ContinueOnError)
+		set.String("server-key-dir", dir, "")
+		set.String("server-key", key, "")
+		set.Var(cli.NewStringSlice(), "default-host-key-algos", "")
+		if err := set.Parse([]string{"--default-host-key-algos=" + list}); err != nil {
+			t.Fatal(err)
+		}
+		return loadHostKeys(cli.NewContext(&cli.App{}, set, nil))
+	}
+
+	// A restricted first start still provisions both identities.
+	signers, err := load(ssh.KeyAlgoMLDSA44Ed25519, "")
+	if err != nil || len(signers) != 1 || signers[0].PublicKey().Type() != ssh.KeyAlgoMLDSA44Ed25519 {
+		t.Fatalf("hybrid-only policy: %v, %v", signers, err)
+	}
+	edKey := filepath.Join(dir, "ssh_host_ed25519_key")
+	edSigner, err := ssh.ParsePrivateKey(mustReadFile(t, edKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ list, key string }{
+		{ssh.KeyAlgoED25519, ""},
+		{ssh.KeyAlgoMLDSA44Ed25519, edKey}, // explicit key overrides default policy
+	} {
+		signers, err = load(tc.list, tc.key)
+		if err != nil || len(signers) != 1 || ssh.FingerprintSHA256(signers[0].PublicKey()) != ssh.FingerprintSHA256(edSigner.PublicKey()) {
+			t.Fatalf("list %q, key %q: %v, %v", tc.list, tc.key, signers, err)
+		}
+	}
+	if signers, err := load(ssh.KeyAlgoED25519+","+ssh.KeyAlgoMLDSA44Ed25519, ""); err != nil || len(signers) != 2 {
+		t.Fatalf("comma-separated policy: %v, %v", signers, err)
+	}
+	for _, invalid := range []string{"", ssh.KeyAlgoED25519 + ",typo"} {
+		if _, err := load(invalid, ""); err == nil {
+			t.Errorf("accepted invalid default-host-key-algos %q", invalid)
+		}
 	}
 }
