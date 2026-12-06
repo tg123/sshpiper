@@ -158,7 +158,7 @@ impl Runtime {
                 .expect("available instance ID");
             let channel = tokio::time::timeout(
                 Duration::from_secs(30),
-                plugin_channel(&command, &name, &mut runtime.tasks),
+                plugin_channel(&command, &mut runtime.tasks),
             )
             .await
             .with_context(|| format!("plugin {name} transport startup timed out"))??;
@@ -291,28 +291,24 @@ impl Runtime {
     }
 }
 
-async fn plugin_channel(
-    command: &[OsString],
-    name: &str,
-    tasks: &mut JoinSet<Result<()>>,
-) -> Result<Channel> {
+async fn plugin_channel(command: &[OsString], tasks: &mut JoinSet<Result<()>>) -> Result<Channel> {
     if command[0] == "grpc" {
         return network_channel(command).await;
     }
+    let executable = command[0].to_string_lossy().into_owned();
     let mut child = plugin_command(command)?
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
         .kill_on_drop(true)
         .spawn()
-        .with_context(|| format!("starting plugin {name}"))?;
+        .with_context(|| format!("starting plugin {executable}"))?;
     let reader = child.stdout.take().context("plugin stdout unavailable")?;
     let writer = child.stdin.take().context("plugin stdin unavailable")?;
     let io = Arc::new(Mutex::new(Some(tokio::io::join(reader, writer))));
-    let label = name.to_owned();
     tasks.spawn(async move {
         let status = child.wait().await?;
-        bail!("plugin {label} exited: {status}");
+        bail!("plugin {executable} exited: {status}");
     });
     Ok(Endpoint::from_static("http://127.0.0.1")
         .connect_with_connector(service_fn(move |_| {
