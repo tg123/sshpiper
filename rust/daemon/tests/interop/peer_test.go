@@ -186,10 +186,12 @@ pipes:
 		len(meta.Metadata) != 0 || challenges.Load() != 1 {
 		t.Fatalf("wrong context/challenge count: %v, %d", meta, challenges.Load())
 	}
-	for _, tc := range []struct{ user, pass string }{{"alice", password}, {"offline", password}, {"badpass", "wrong-upstream-secret"}} {
+	for _, tc := range []struct{ user, pass string }{{"alice", password}, {"offline", password}, {"badpass", "wrong-upstream-secret"}, {"missing", password}} {
 		if c, err := dial(tc.user, tc.pass); err == nil {
 			c.Close()
-			t.Fatalf("claimed %s fell through to workingdir", tc.user)
+			t.Fatalf("unexpectedly authenticated %s", tc.user)
+		} else if !strings.Contains(err.Error(), "unable to authenticate") {
+			t.Fatalf("%s: want SSH authentication failure, got %v", tc.user, err)
 		}
 	}
 	peerReceive(t, setup) // offline: an upstream dial failure

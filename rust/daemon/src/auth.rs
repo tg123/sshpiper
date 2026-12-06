@@ -444,6 +444,7 @@ async fn authenticate_inner(
                 if let Err(err) = interactive_exchange(&mut downstream, challenge, meta, true).await
                 {
                     auth_failed(plugins, meta, "auth.challenge", None);
+                    send_methods(&mut downstream, "", false).await?;
                     return Err(err);
                 }
                 meta.auth_context
@@ -452,9 +453,14 @@ async fn authenticate_inner(
                     .verified_by
                     .push(challenge.name.clone());
             }
-            index = lookup(plugins, meta)
-                .await
-                .inspect_err(|_| auth_failed(plugins, meta, "route.lookup", None))?;
+            index = match lookup(plugins, meta).await {
+                Ok(index) => index,
+                Err(err) => {
+                    auth_failed(plugins, meta, "route.lookup", None);
+                    send_methods(&mut downstream, "", false).await?;
+                    return Err(err);
+                }
+            };
             claimed = true;
             if challenged {
                 failure(&mut downstream, &plugins[index], meta, true).await?;
@@ -670,6 +676,7 @@ async fn authenticate_inner(
                 Err(error) => {
                     if peer {
                         let Some(rejected) = error.downcast_ref::<UpstreamAuthFailure>() else {
+                            send_methods(&mut downstream, "", false).await?;
                             return Err(PipeSetupFailed.into());
                         };
                         auth_failed(plugins, meta, &rejected.method, Some(rejected));
