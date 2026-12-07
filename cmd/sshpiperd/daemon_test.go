@@ -896,6 +896,26 @@ func TestDefaultHostKeys(t *testing.T) {
 	if !bytes.Equal(mustReadFile(t, legacyPath), original) {
 		t.Fatal("upgrade modified the existing Ed25519 key file")
 	}
+	always := func(dir string) map[string]string {
+		return load(newTestCLIContext(t, map[string]string{"server-key-dir": dir, "server-key-generate-mode": "always"}))
+	}
+	freshDir := t.TempDir()
+	always(freshDir)
+	if _, err := os.Stat(filepath.Join(freshDir, "ssh_host_ed25519_key")); !os.IsNotExist(err) {
+		t.Fatalf("always: unexpected Ed25519 key on a fresh install: %v", err)
+	}
+	rotated := always(legacyDir)
+	if len(rotated) != len(upgraded) {
+		t.Fatalf("always: unexpected host keys after rotation: %v", rotated)
+	}
+	for algo, before := range upgraded {
+		if after := rotated[algo]; after == "" || after == before {
+			t.Errorf("always: expected %s to rotate: %q -> %q", algo, before, after)
+		}
+	}
+	if !bytes.Equal(mustReadFile(t, legacyPath), original) {
+		t.Fatal("always: modified the existing Ed25519 key file")
+	}
 	explicit := load(newTestCLIContext(t, map[string]string{"server-key": legacyPath}))
 	if len(explicit) != 1 || explicit[ssh.KeyAlgoED25519] != ssh.FingerprintSHA256(legacy.PublicKey()) {
 		t.Fatalf("explicit Ed25519 key did not retain its fingerprint: %v", explicit)
