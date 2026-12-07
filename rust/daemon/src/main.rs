@@ -4,10 +4,11 @@ use anyhow::{bail, Context, Result};
 use clap::Parser;
 use sshpiper_transport::Transport;
 use sshpiperd::{
-    admin::{timestamp, LiveSession, Registry},
+    admin::{timestamp, ActiveSessions, LiveSession, Registry},
     auth,
     config::Config,
     keys,
+    peer::Event,
     plugin::{BoxConnection, Plugin, Runtime},
     proto::{admin::Session, plugin::*},
     relay,
@@ -139,11 +140,12 @@ fn raise_open_file_limit() {
 
 async fn run(config: Arc<Config>) -> Result<()> {
     let identities = Arc::new(keys::host_identities(&config)?);
-    let root = relay::recording_root(&config)?;
-    let mut runtime = Runtime::start(config.plugin_commands()?, &config.log_level).await?;
+    let active = ActiveSessions::default();
+    let mut runtime = Runtime::start(&config, Default::default(), active.clone()).await?;
     let plugins = Arc::new(runtime.plugins.clone());
+    let hooks = Arc::new(runtime.packet_peers.clone());
     let listener = TcpListener::bind((config.address.as_str(), config.port)).await?;
-    let registry = Registry::new(&config, listener.local_addr()?.to_string())?;
+    let registry = Registry::new(&config, listener.local_addr()?.to_string(), active)?;
     let mut services = JoinSet::new();
     if config.admin_grpc_port != 0 {
         let registry = registry.clone();
@@ -176,21 +178,24 @@ async fn run(config: Arc<Config>) -> Result<()> {
                 if let Err(error) = stream.set_nodelay(true) {
                     tracing::debug!(%peer, %error, "failed to set TCP_NODELAY");
                 }
-                let (config, plugins, identities, root, registry) = (config.clone(), plugins.clone(), identities.clone(), root.clone(), registry.clone());
+                let (config, plugins, identities, hooks, registry) = (config.clone(), plugins.clone(), identities.clone(), hooks.clone(), registry.clone());
                 connections.spawn(async move {
                     let mut source = peer.to_string();
-                    let handshake = async {
-                        let (stream, resolved) = proxy_connection(stream, &config).await?;
-                        source = resolved;
-                        let downstream = Transport::accept_with_algorithms(stream, identities.as_ref().clone(), config.transport_algorithms()?).await?;
-                        auth::authenticate(downstream, &plugins, &source, &config).await
-                    };
-                    let session = if config.login_grace_time.is_zero() {
-                        handshake.await
-                    } else {
-                        match tokio::time::timeout(config.login_grace_time, handshake).await {
-                            Ok(result) => result,
-                            Err(error) => Err(error.into()),
+                    let session = {
+                        let mut login = auth::Login::default();
+                        let handshake = async {
+                            let (stream, resolved) = proxy_connection(stream, &config).await?;
+                            source = resolved;
+                            let downstream = Transport::accept_with_algorithms(stream, identities.as_ref().clone(), config.transport_algorithms()?).await?;
+                            login.authenticate(downstream, &plugins, &source, &config).await
+                        };
+                        if config.login_grace_time.is_zero() {
+                            handshake.await
+                        } else {
+                            match tokio::time::timeout(config.login_grace_time, handshake).await {
+                                Ok(result) => result,
+                                Err(error) => Err(login.timed_out(&plugins, &source, error)),
+                            }
                         }
                     };
                     match session {
@@ -207,7 +212,7 @@ async fn run(config: Arc<Config>) -> Result<()> {
                                     drop(session);
                                     Ok(())
                                 }
-                                _ = notices(&plugins, &meta, None) => relay::relay(session, config, root, live.clone()).await,
+                                _ = notices(&plugins, &meta, None) => relay::relay(session, config, sshpiperd::packet_hooks::PipeHooks::new(&hooks, &meta), live.clone()).await,
                             };
                             live.cancel.cancel();
                             registry.remove(&meta.uniq_id);
@@ -218,6 +223,12 @@ async fn run(config: Arc<Config>) -> Result<()> {
                         Err(error) => {
                             tracing::warn!(%peer, %error, "SSH pipe creation failed");
                             for plugin in plugins.iter().filter(|plugin| plugin.has("PipeCreateError")) {
+                                if plugin.peer {
+                                    if !error.is::<auth::LoginRejected>() {
+                                        plugin.notify(&Event::CreateFailed(source.clone()));
+                                    }
+                                    continue;
+                                }
                                 if let Err(error) = plugin.client().pipe_create_error_notice(PipeCreateErrorNoticeRequest { from_addr: source.clone(), error: error.to_string() }).await {
                                     tracing::warn!(%error, "pipe creation notification failed");
                                 }
@@ -232,6 +243,14 @@ async fn run(config: Arc<Config>) -> Result<()> {
 
 async fn notices(plugins: &[Plugin], meta: &ConnMeta, error: Option<&str>) {
     for plugin in plugins {
+        if plugin.peer {
+            plugin.notify(&if error.is_some() {
+                Event::Closed(meta.clone())
+            } else {
+                Event::Started(meta.clone())
+            });
+            continue;
+        }
         let result = if let Some(error) = error {
             if !plugin.has("PipeError") {
                 continue;

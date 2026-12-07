@@ -1,13 +1,11 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
-    io::Write,
     sync::Arc,
     time::Instant,
 };
 
 use anyhow::{bail, Context, Result};
 use bytes::Bytes;
-use cap_std::fs::{Dir, File, OpenOptions};
 use sshpiper_transport::{
     wire::{string, Reader},
     PacketSender,
@@ -18,6 +16,7 @@ use crate::{
     admin::{timestamp, LiveSession},
     auth::Authenticated,
     config::Config,
+    packet_hooks::PipeHooks,
     proto::admin::{session_frame::Frame, AsciicastEvent, AsciicastHeader, SessionFrame},
     typepolicy::TypePolicy,
 };
@@ -25,22 +24,33 @@ use crate::{
 const BUFFER_LIMIT: usize = 4 * 1024 * 1024;
 const CHANNEL_LIMIT: usize = 65536;
 
-pub fn recording_root(config: &Config) -> Result<Option<Arc<Dir>>> {
-    let Some(path) = &config.screen_recording_dir else {
-        return Ok(None);
-    };
-    let mut builder = std::fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
+struct Outbound {
+    packet: Bytes,
+    // Locally generated replies and injected environment are not peer traffic.
+    forwarded: bool,
+}
+
+impl Outbound {
+    fn local(packet: Bytes) -> Self {
+        Self {
+            packet,
+            forwarded: false,
+        }
     }
-    builder.create(path)?;
-    Ok(Some(Arc::new(Dir::open_ambient_dir(
-        path,
-        cap_std::ambient_authority(),
-    )?)))
+    fn forwarded(packet: Bytes) -> Self {
+        Self {
+            packet,
+            forwarded: true,
+        }
+    }
+    fn selected(self, origin: usize, hooks: &mut Option<PipeHooks>) -> Bytes {
+        if self.forwarded {
+            if let Some(hooks) = hooks {
+                hooks.forwarded(origin, &self.packet);
+            }
+        }
+        self.packet
+    }
 }
 
 struct Terminal {
@@ -49,14 +59,11 @@ struct Terminal {
     height: u32,
     env: HashMap<String, String>,
     started: Option<Instant>,
-    cast: Option<File>,
 }
 
 struct Policy {
     config: Arc<Config>,
     live: Arc<LiveSession>,
-    directory: Option<Dir>,
-    typescript: Option<(File, File, Instant)>,
     env: BTreeMap<String, String>,
     client_ids: HashSet<u32>,
     pending_sessions: HashSet<u32>,
@@ -66,58 +73,8 @@ struct Policy {
     global_request_policy: TypePolicy,
 }
 
-fn create_file(directory: &Dir, name: &str) -> Result<File> {
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use cap_std::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    Ok(directory.open_with(name, &options)?)
-}
-
 impl Policy {
-    fn new(
-        config: Arc<Config>,
-        root: Option<Arc<Dir>>,
-        session: &Authenticated,
-        live: Arc<LiveSession>,
-    ) -> Result<Self> {
-        let directory = if let Some(root) = root {
-            let subdir = if config.username_as_recorddir {
-                &session.meta.user_name
-            } else {
-                &session.meta.uniq_id
-            };
-            if subdir.is_empty()
-                || subdir == "."
-                || subdir == ".."
-                || subdir.contains(['/', '\\', ':', '\0'])
-            {
-                bail!("invalid username for screen recording dir");
-            }
-            root.create_dir_all(subdir)?;
-            Some(root.open_dir(subdir)?)
-        } else {
-            None
-        };
-        let typescript = if config.screen_recording_format == "typescript" {
-            if let Some(directory) = &directory {
-                let prefix = &session.meta.uniq_id;
-                let mut output = create_file(directory, &format!("{prefix}.typescript"))?;
-                writeln!(output, "Script started on {}", timestamp())?;
-                Some((
-                    output,
-                    create_file(directory, &format!("{prefix}.timing"))?,
-                    Instant::now(),
-                ))
-            } else {
-                None
-            }
-        } else {
-            None
-        };
+    fn new(config: Arc<Config>, session: &Authenticated, live: Arc<LiveSession>) -> Result<Self> {
         let mut env = BTreeMap::new();
         for entry in &config.inject_env {
             let (key, value) = entry.split_once('=').context("invalid inject-env")?;
@@ -129,8 +86,6 @@ impl Policy {
             global_request_policy: config.global_request_policy()?,
             config,
             live,
-            directory,
-            typescript,
             env,
             client_ids: HashSet::new(),
             pending_sessions: HashSet::new(),
@@ -144,13 +99,6 @@ impl Policy {
             return Ok(());
         };
         let time = started.elapsed().as_secs_f64();
-        if let Some(file) = &mut terminal.cast {
-            serde_json::to_writer(
-                &mut *file,
-                &serde_json::json!([time, kind, String::from_utf8_lossy(data)]),
-            )?;
-            file.write_all(b"\n")?;
-        }
         live.publish(SessionFrame {
             frame: Some(Frame::Event(AsciicastEvent {
                 time,
@@ -162,10 +110,10 @@ impl Policy {
         Ok(())
     }
 
-    fn drain_globals(&mut self, origin: usize, output: &mut [VecDeque<Bytes>; 2]) {
+    fn drain_globals(&mut self, origin: usize, output: &mut [VecDeque<Outbound>; 2]) {
         while self.globals[origin].front().is_some_and(Option::is_some) {
             if let Some(Some(packet)) = self.globals[origin].pop_front() {
-                output[origin].push_back(packet);
+                output[origin].push_back(Outbound::local(packet));
             }
         }
     }
@@ -182,11 +130,31 @@ impl Policy {
         Ok(())
     }
 
+    async fn receive(
+        &mut self,
+        hooks: Option<&PipeHooks>,
+        origin: usize,
+        packet: Bytes,
+        output: &mut [VecDeque<Outbound>; 2],
+    ) -> Result<()> {
+        if let Some(hooks) = hooks {
+            let pass = tokio::select! {
+                biased;
+                _ = self.live.cancel.cancelled() => return Ok(()),
+                result = hooks.passes(origin, &packet) => result?,
+            };
+            if !pass {
+                return Ok(());
+            }
+        }
+        self.handle(origin, packet, output)
+    }
+
     fn handle(
         &mut self,
         origin: usize,
         packet: Bytes,
-        output: &mut [VecDeque<Bytes>; 2],
+        output: &mut [VecDeque<Outbound>; 2],
     ) -> Result<()> {
         let destination = 1 - origin;
         let mut reader = Reader(&packet[1..]);
@@ -196,7 +164,7 @@ impl Policy {
                 reader.end()?;
                 let mut pong = vec![193];
                 string(&mut pong, data);
-                output[origin].push_back(pong.into());
+                output[origin].push_back(Outbound::local(pong.into()));
                 return Ok(());
             }
             80 => {
@@ -221,7 +189,7 @@ impl Policy {
                 if self.globals[destination].pop_front() != Some(None) {
                     bail!("unsolicited SSH global reply");
                 }
-                output[destination].push_back(packet);
+                output[destination].push_back(Outbound::forwarded(packet));
                 self.drain_globals(destination, output);
                 return Ok(());
             }
@@ -234,7 +202,7 @@ impl Policy {
                     reply.extend_from_slice(&1_u32.to_be_bytes());
                     string(&mut reply, b"channel type is not allowed");
                     string(&mut reply, b"");
-                    output[0].push_back(reply.into());
+                    output[0].push_back(Outbound::local(reply.into()));
                     return Ok(());
                 }
                 self.reserve_client_id(client_id)?;
@@ -262,7 +230,6 @@ impl Policy {
                             height: 24,
                             env: HashMap::new(),
                             started: None,
-                            cast: None,
                         },
                     );
                 }
@@ -292,16 +259,6 @@ impl Policy {
                 let client_id = reader.uint()?;
                 let data = reader.string()?;
                 reader.end()?;
-                if let Some((file, timing, previous)) = &mut self.typescript {
-                    writeln!(
-                        timing,
-                        "{:.6} {}",
-                        previous.elapsed().as_secs_f64(),
-                        data.len()
-                    )?;
-                    *previous = Instant::now();
-                    file.write_all(data)?;
-                }
                 if let Some(channel) = self
                     .channels
                     .values_mut()
@@ -326,7 +283,7 @@ impl Policy {
                         env.push(0);
                         string(&mut env, key.as_bytes());
                         string(&mut env, value.as_bytes());
-                        output[1].push_back(env.into());
+                        output[1].push_back(Outbound::local(env.into()));
                     }
                 }
                 if let Some(channel) = self.channels.get_mut(&server_id) {
@@ -355,23 +312,6 @@ impl Policy {
                                 env: channel.env.clone(),
                                 channel_id: channel.client_id,
                             };
-                            if self.config.screen_recording_format == "asciicast" {
-                                if let Some(directory) = &self.directory {
-                                    let mut file = create_file(
-                                        directory,
-                                        &format!(
-                                            "{}-{kind}-channel-{}.cast",
-                                            self.live.info.id, channel.client_id
-                                        ),
-                                    )?;
-                                    serde_json::to_writer(
-                                        &mut file,
-                                        &serde_json::json!({"version": 2, "width": header.width, "height": header.height, "timestamp": header.timestamp, "env": header.env}),
-                                    )?;
-                                    file.write_all(b"\n")?;
-                                    channel.cast = Some(file);
-                                }
-                            }
                             channel.started = Some(Instant::now());
                             self.live.publish(SessionFrame {
                                 frame: Some(Frame::Header(header)),
@@ -383,14 +323,7 @@ impl Policy {
             }
             _ => {}
         }
-        output[destination].push_back(packet);
-        Ok(())
-    }
-
-    fn finish(&mut self) -> Result<()> {
-        if let Some((output, _, _)) = &mut self.typescript {
-            writeln!(output, "Script done on {}", timestamp())?;
-        }
+        output[destination].push_back(Outbound::forwarded(packet));
         Ok(())
     }
 }
@@ -434,10 +367,10 @@ async fn writer(mut packets: mpsc::Receiver<Bytes>, sender: PacketSender) -> Res
 pub async fn relay(
     session: Authenticated,
     config: Arc<Config>,
-    root: Option<Arc<Dir>>,
+    mut hooks: Option<PipeHooks>,
     live: Arc<LiveSession>,
 ) -> Result<()> {
-    let mut policy = Policy::new(config, root, &session, live.clone())?;
+    let mut policy = Policy::new(config, &session, live.clone())?;
     let (down_tx, mut down_rx) = session.downstream.split();
     let (up_tx, mut up_rx) = session.upstream.split();
     let (down_queue, down_packets) = mpsc::channel(8);
@@ -447,11 +380,11 @@ pub async fn relay(
         writers.spawn(async move { (0, writer(down_packets, down_tx).await) }),
         writers.spawn(async move { (1, writer(up_packets, up_tx).await) }),
     ];
-    let mut output: [VecDeque<Bytes>; 2] = [VecDeque::new(), VecDeque::new()];
-    let result: Result<()> = async {
+    let mut output: [VecDeque<Outbound>; 2] = [VecDeque::new(), VecDeque::new()];
+    async {
         let mut closing = None;
         let (closed, error) = loop {
-            let sizes: [usize; 2] = std::array::from_fn(|index| output[index].iter().map(Bytes::len).sum());
+            let sizes: [usize; 2] = std::array::from_fn(|index| output[index].iter().map(|p| p.packet.len()).sum());
             if sizes.iter().any(|size| *size > BUFFER_LIMIT + sshpiper_transport::MAX_PACKET) {
                 bail!("relay policy output exceeds buffering limit");
             }
@@ -468,22 +401,22 @@ pub async fn relay(
                     output[origin].clear();
                 }
                 packet = down_rx.recv(), if closing.is_none_or(|origin| origin == 0) && sizes.iter().all(|size| *size < BUFFER_LIMIT) => match packet {
-                    Ok(packet) => policy.handle(0, packet, &mut output)?,
+                    Ok(packet) => policy.receive(hooks.as_ref(), 0, packet, &mut output).await?,
                     Err(error) => break (0, error),
                 },
                 packet = up_rx.recv(), if closing.is_none_or(|origin| origin == 1) && sizes.iter().all(|size| *size < BUFFER_LIMIT) => match packet {
-                    Ok(packet) => policy.handle(1, packet, &mut output)?,
+                    Ok(packet) => policy.receive(hooks.as_ref(), 1, packet, &mut output).await?,
                     Err(error) => break (1, error),
                 },
                 permit = down_queue.reserve(), if !output[0].is_empty() => match permit {
-                    Ok(permit) => permit.send(output[0].pop_front().context("missing downstream packet")?),
+                    Ok(permit) => permit.send(output[0].pop_front().context("missing downstream packet")?.selected(1, &mut hooks)),
                     Err(error) => {
                         if closing == Some(1) { return Err(error.into()); }
                         closing = Some(0);
                     }
                 },
                 permit = up_queue.reserve(), if !output[1].is_empty() => match permit {
-                    Ok(permit) => permit.send(output[1].pop_front().context("missing upstream packet")?),
+                    Ok(permit) => permit.send(output[1].pop_front().context("missing upstream packet")?.selected(0, &mut hooks)),
                     Err(error) => {
                         if closing == Some(0) { return Err(error.into()); }
                         closing = Some(1);
@@ -503,7 +436,7 @@ pub async fn relay(
         drop(queues);
         let drain = async {
             while let Some(packet) = output[destination].pop_front() {
-                queue.send(packet).await?;
+                queue.reserve().await?.send(packet.selected(closed, &mut hooks));
             }
             drop(queue);
             while let Some(result) = writers.join_next().await {
@@ -528,7 +461,5 @@ pub async fn relay(
                 packet = surviving_rx.recv() => { packet?; }
             }
         }
-    }.await;
-    policy.finish()?;
-    result
+    }.await
 }

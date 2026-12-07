@@ -51,12 +51,8 @@ func main() {
 			},
 		},
 		CreateConfig: func(c *cli.Context) (*libplugin.SshPiperPluginConfig, error) {
-			maxFailures := c.Int("max-failures")
 			banDuration := c.Duration("ban-duration")
-			logOnly := c.Bool("log-only")
-			ignoreIP := c.StringSlice("ignore-ip")
 			cache := gocache.New(banDuration, banDuration/2*3)
-			whitelist := buildIPSet(ignoreIP)
 
 			// register signal handler
 			go func() {
@@ -70,65 +66,98 @@ func main() {
 				}
 			}()
 
-			return &libplugin.SshPiperPluginConfig{
-				NoClientAuthCallback: func(conn libplugin.ConnMetadata) (*libplugin.Upstream, error) {
-					// in case someone put the failtoban plugin before other plugins
-					return &libplugin.Upstream{
-						Auth: libplugin.CreateNextPluginAuth(map[string]string{}),
-					}, nil
-				},
-				NewConnectionCallback: func(conn libplugin.ConnMetadata) error {
-					if logOnly {
-						return nil
-					}
-
-					ip, _, _ := net.SplitHostPort(conn.RemoteAddr())
-					ip0, _ := netip.ParseAddr(ip)
-
-					if whitelist.Contains(ip0) {
-						slog.Debug("failtoban whitelist ignored", "ip", ip0)
-						return nil
-					}
-
-					failed, found := cache.Get(ip)
-					if !found {
-						// init
-						return cache.Add(ip, 0, banDuration)
-					}
-
-					if failed.(int) >= maxFailures {
-						return fmt.Errorf("failtoban: ip %v too auth many failures", ip)
-					}
-
-					return nil
-				},
-				UpstreamAuthFailureCallback: func(conn libplugin.ConnMetadata, method string, err error, allowmethods []string) {
-					ip, _, _ := net.SplitHostPort(conn.RemoteAddr())
-					ip0, _ := netip.ParseAddr(ip)
-
-					if whitelist.Contains(ip0) {
-						slog.Debug("failtoban whitelist ignored", "ip", ip0)
-						return
-					}
-
-					failed, _ := cache.IncrementInt(ip, 1)
-					slog.Warn("failtoban auth failed", "ip", ip, "fail_count", failed, "max_failures", maxFailures)
-				},
-				PipeCreateErrorCallback: func(remoteAddr string, err error) {
-					ip, _, _ := net.SplitHostPort(remoteAddr)
-					ip0, _ := netip.ParseAddr(ip)
-
-					if whitelist.Contains(ip0) {
-						slog.Debug("failtoban whitelist ignored", "ip", ip0)
-						return
-					}
-
-					failed, _ := cache.IncrementInt(ip, 1)
-					slog.Warn("failtoban pipe create failed", "ip", ip, "reason", err, "fail_count", failed, "max_failures", maxFailures)
-				},
-			}, nil
+			return newConfig(cache, c.Int("max-failures"), c.Bool("log-only"), buildIPSet(c.StringSlice("ignore-ip"))), nil
 		},
 	})
+}
+
+func newConfig(cache *gocache.Cache, maxFailures int, logOnly bool, whitelist *netipx.IPSet) *libplugin.SshPiperPluginConfig {
+	recordAuthFailure := func(remoteAddr string) {
+		ip, _, _ := net.SplitHostPort(remoteAddr)
+		ip0, _ := netip.ParseAddr(ip)
+
+		if whitelist.Contains(ip0) {
+			slog.Debug("failtoban whitelist ignored", "ip", ip0)
+			return
+		}
+
+		failed, _ := cache.IncrementInt(ip, 1)
+		slog.Warn("failtoban auth failed", "ip", ip, "fail_count", failed, "max_failures", maxFailures)
+	}
+
+	return &libplugin.SshPiperPluginConfig{
+		Peer: &libplugin.PeerConfig{
+			SupportsV1: true,
+			Recover: func(item *libplugin.OutcomeRecovery) {
+				if gap := item.GetGap(); gap != nil {
+					for ip, count := range gap.FailuresByIp {
+						addr, err := netip.ParseAddr(ip)
+						if err == nil && !whitelist.Contains(addr) && maxFailures > 0 {
+							// Credit the existing ban window, not an expired one.
+							_, _ = cache.IncrementInt(ip, int(min(count, uint64(maxFailures))))
+						}
+					}
+					if gap.UnattributedFailures != 0 {
+						slog.Error("failtoban overflow exceeded source limit; failures not charged", "unattributed", gap.UnattributedFailures)
+					}
+				}
+			},
+			AuthFailed: func(event *libplugin.AuthFailureEvent) {
+				// The SDK forwards upstream events to UpstreamAuthFailureCallback.
+				if !event.GetUpstream() {
+					recordAuthFailure(event.GetMeta().GetFromAddr())
+				}
+			},
+		},
+		NoClientAuthCallback: func(conn libplugin.ConnMetadata) (*libplugin.Upstream, error) {
+			// Legacy chain handoff; not registered with v2 listeners.
+			return &libplugin.Upstream{
+				Auth: libplugin.CreateNextPluginAuth(map[string]string{}),
+			}, nil
+		},
+		NewConnectionCallback: func(conn libplugin.ConnMetadata) error {
+			if logOnly {
+				return nil
+			}
+
+			ip, _, _ := net.SplitHostPort(conn.RemoteAddr())
+			ip0, _ := netip.ParseAddr(ip)
+
+			if whitelist.Contains(ip0) {
+				slog.Debug("failtoban whitelist ignored", "ip", ip0)
+				return nil
+			}
+
+			failed, found := cache.Get(ip)
+			if !found {
+				// init
+				return cache.Add(ip, 0, gocache.DefaultExpiration)
+			}
+
+			if failed.(int) >= maxFailures {
+				err := fmt.Errorf("failtoban: ip %v too auth many failures", ip)
+				slog.Warn(err.Error())
+				return err
+			}
+
+			return nil
+		},
+		UpstreamAuthFailureCallback: func(conn libplugin.ConnMetadata, method string, err error, allowmethods []string) {
+			recordAuthFailure(conn.RemoteAddr())
+		},
+		PipeCreateErrorCallback: func(remoteAddr string, err error) {
+			ip, _, _ := net.SplitHostPort(remoteAddr)
+			ip0, _ := netip.ParseAddr(ip)
+
+			if whitelist.Contains(ip0) {
+				slog.Debug("failtoban whitelist ignored", "ip", ip0)
+				return
+			}
+
+			failed, _ := cache.IncrementInt(ip, 1)
+			slog.Warn("failtoban pipe create failed", "ip", ip, "reason", err, "fail_count", failed, "max_failures", maxFailures)
+		},
+	}
 }
 
 func buildIPSet(cidrs []string) *netipx.IPSet {

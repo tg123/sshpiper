@@ -7,6 +7,7 @@ case "$SNAP_ARCH" in
 esac
 
 mode=--internal-snap-launch
+export SSHPIPERD_PLUGIN_PATH="$SNAP"
 if [ "${1:-}" = generate ]; then
     mode=--internal-snap-configure
     shift

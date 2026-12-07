@@ -53,7 +53,7 @@ cp rust/target/release/sshpiperd out/
 
 `rust/daemon` implements a Rust-native `sshpiperd` using `rust/transport` and
 unmodified cryptographic crates, rather than an SSH-library fork. It communicates
-with the existing, unchanged Go plugins using their stdio or network gRPC APIs.
+with Go plugins over stdio or network gRPC, including unchanged v1 binaries.
 The daemon, Docker images, release archives, and Snap packages use Rust.
 There is no Go daemon, Go runtime linked into the daemon, or SSH-library fork.
 Go remains the implementation language of the existing plugins, SDK, admin CLI,
@@ -181,7 +181,7 @@ and frameworks. These guarantees apply to the release artifacts, not arbitrary
 host-default `cargo build` invocations. Before running
 `goreleaser release --snapshot --clean` locally, place those binaries under
 `native/<os>_<arch>/sshpiperd[.exe]`, using the artifacts from the `rust-build.yml`
-workflow. GoReleaser builds the unchanged Go components and includes the native
+workflow. GoReleaser builds the Go components and includes the native
 daemon in archives, Docker images, and [Snap packages](packaging/snap/README.md).
 
 ### Native Windows and macOS E2E tests
@@ -203,7 +203,7 @@ bash e2e/macos/run.sh
 Both runners use the shared `e2e/native` suite. It reads `.goreleaser.yaml` to
 build every plugin shipped for the current OS and fails if any release plugin
 lacks a native E2E scenario. The daemon and plugins run from paths containing
-spaces. Windows and macOS currently ship the same eight plugins:
+spaces. Windows and macOS ship the same set of plugins:
 
 | Plugin | Native E2E behavior |
 | --- | --- |
@@ -214,6 +214,7 @@ spaces. Windows and macOS currently ship the same eight plugins:
 | `lua` | Script-based routing, username remapping, and rejection |
 | `failtoban` | Chaining with `fixed`, banning after failed authentication, and loopback allowlisting |
 | `metrics` | Chaining with `fixed`, HTTP connection gauge lifecycle, authentication and pipe-creation error counters |
+| `screenrecorder` | External recording of real command output through the existing daemon flags |
 | `revtunnel` | Public-key registration, password-authenticated reverse forwarding, native file session store, and revocation |
 
 On Windows, the suite also checks plugin termination when the daemon is forcibly
@@ -311,6 +312,112 @@ aggregator code.
 
 ## Plugins
 
+### Combining callbacks (plugin protocol v2)
+
+Keep `--` between plugin instances. For example, to migrate users gradually:
+
+```sh
+sshpiperd failtoban -- simplemath -- yaml --config routes.yaml -- workingdir --root /var/sshpiper -- metrics
+```
+
+The daemon registers instances **in CLI order**, before opening its SSH listener.
+Each sees its own ID (executable basename, then `#2`, `#3`, etc. for repeats)
+and the IDs and accepted callbacks of earlier instances, not their arguments.
+`connection.check` and `auth.challenge` must all pass. The first `route.lookup`
+to claim a username owns its typed SSH authentication, upstream dialing, signer
+and host-key verification. Only explicit `NoMatch` tries the next instance:
+a wrong key, unsupported method, unreadable configuration or unreachable
+upstream never sends a YAML-owned user to workingdir. `auth.banner` has at most
+one owner; without one, the configured daemon banner is used.
+
+Observers register `auth.failed`, `pipe.create_failed`, `pipe.started` or
+`pipe.closed` independently of routing. Failed-auth events distinguish
+downstream from upstream rejection; they contain no password, answer, private
+key or plugin error text. Only a completed challenge adds its instance ID to
+`ConnMeta.auth_context.verified_by`. Facts belong to that connection and subject:
+changing username starts checks and lookup again; disconnect discards them.
+A requested username or unsigned public-key offer is not authentication.
+
+Each observer has a serial background worker; logins never wait for outcome
+callbacks. If its 256-event queue fills, `PeerConfig.Recover` receives an
+ordered summary instead of individual events. It includes exact event totals
+and bounded failure counts by source IP (not port). Above 256 distinct IPs in
+one gap, source counts are lower bounds; `unattributed_failures` reports the
+remainder. No failure is attributed to an unrelated IP.
+After a lifecycle gap, observers subscribed to both start and close also
+receive the listener's current open-pipe identities, one at a time. Clear
+stale state on the gap and reconcile by connection ID: a connection that
+opens during the inventory can also appear in a later start. This is state
+reconciliation, not a replay of every callback or its side effects.
+Use a separate stateful observer instance per listener for listener-local inventories.
+
+In the Go SDK, set `SshPiperPluginConfig.Peer` to a `PeerConfig`. Use `Lookup`
+to return `CLAIM`, `NO_MATCH`, `DENY` or an error; keep the existing typed route
+callbacks. `Register` can inspect earlier registrations and narrow the offered
+callbacks. Registrations with unknown/repeated callbacks, an unpaired route
+lookup/auth, or duplicate banners fail startup. A v2 claimant cannot return
+`next_plugin`; `retry_current_plugin` metadata stays private to that claimant.
+The wire contract is in [peer.proto](libplugin/peer.proto).
+
+`PeerConfig.Start` receives a daemon-backed `PeerHost`. `Publish` queues a
+message for all subscribers to the topic on this listener; `Send` queues it
+only for the named subscribed instance. Messages carry the daemon-assigned
+sender ID, are not replayed, and do not grant authentication. An unknown target,
+unsupported directed topic, or full subscriber queue returns an error.
+Startup publications stay queued until the recipient's `Start` returns
+successfully; peers without a `Start` callback can receive them immediately.
+`host.GlobalContext.Save` atomically replaces a byte value; `Load` returns
+`(value, found, error)`. Empty and missing values differ. All enabled peers
+share this store across listeners and SSH logins; it clears on daemon restart.
+Prefixes are conventions, **not** access controls. Never put credentials in
+messages or the store. Keys/topics are 1–256 bytes, values/payloads at most
+64 KiB, and the store at most 4 MiB (keys plus values) and 4,096 keys. Writes
+over a limit leave the old value intact.
+
+`fixed`, `workingdir`, `yaml`, `simplemath`, `failtoban` and `metrics` support
+v2. An all-v1 listener still runs the original `ListCallbacks`/`next_plugin`
+chain. A listener mixing protocol versions fails startup: upgrade the remaining
+plugins together or keep the v1 binaries together. There is no compatibility
+flag and no conversion of v1 errors into `NoMatch`.
+On older daemons, the SDK refuses to advertise a v2 peer as v1 unless its author
+explicitly supplies a complete v1 configuration and sets `PeerConfig.SupportsV1`.
+
+### Post-authentication packet hooks
+
+Plaintext packet access is **off by default**. Grant a trusted v2 plugin access
+by instance ID, callback, direction (`up` means toward the upstream), and
+decimal SSH message numbers. Both the plugin registration and the operator
+grant are required; a mismatch fails startup. For example:
+
+```sh
+sshpiperd --packet-hook audit:observe:up:80 --packet-hook audit:observe:down:81,82 \
+  fixed --target upstream:22 -- audit
+```
+
+`packet.filter` (`PeerConfig.FilterPacket`) can pass the original bytes or
+drop the message, but cannot rewrite or inject packets. Matching filters run
+in CLI order before relay policy; an error, invalid decision, or ten-second
+timeout closes that pipe. Select drops with care: dropping an SSH message
+whose peer expects a reply can stall that operation. A filter may also detach
+itself in the same response, independently of pass/drop.
+
+`packet.observe` (`PeerConfig.ObservePackets`) receives immutable batches of
+peer payloads selected for forwarding after filtering and policy. A payload
+starts with its SSH message-number byte, even when there is no channel.
+Each sample has a pipe ID, direction, per-direction sequence and capture time.
+Locally generated replies, injected environment variables, authentication and
+key exchange are not forwarded peer packets. Unmatched traffic makes no RPC.
+`PeerHost.Detach` stops just the named hook of the calling instance on one
+pipe; already in-flight work may finish.
+
+Observers do not backpressure SSH. Each observer has a 4 MiB shared queue
+budget and at most 64 queued samples per pipe; batches contain at most eight
+samples. `lost_before` explicitly marks capture loss, including trailing loss
+in the `finished` batch. An RPC ending without that batch is incomplete.
+`libplugin/packet.Decoder` optionally associates both directions with channels,
+handles close and ID reuse, and lets a consumer ignore one channel without
+detaching the hook. Discard its mappings after a gap.
+
 ### icons
 
  * 🔀: routing plugin
@@ -336,6 +443,30 @@ Plugin list
 
 ## Screen recording
 
+The `screenrecorder` plugin, not the daemon, writes recording files. The
+existing `--screen-recording-dir`, `--screen-recording-format`, and
+`--username-as-recorddir` options launch the bundled recorder with a narrow
+output-recording grant, without changing how v1 plugins authenticate. Leave
+the directory unset to disable it. For custom installations, place the
+executable in `plugins` next to `sshpiperd`, or set `SSHPIPERD_PLUGIN_PATH` to
+its directory. Startup fails if the requested plugin is missing.
+
+Equivalently, on an all-v2 listener, configure the recorder as an ordinary
+peer instead of using the compatibility flags:
+
+```sh
+sshpiperd --packet-hook screenrecorder:observe:up:90,91,92,97,98 \
+  --packet-hook screenrecorder:observe:down:90,91,92,94,95,97 \
+  fixed --target upstream:22 -- screenrecorder --dir /var/lib/sshpiper/recordings
+```
+
+Recording is best-effort, not a mandatory audit gate. An active recording
+has a `<pipe-id>.incomplete` marker; it is removed only after the stream
+finishes without gaps and its files close successfully. On a gap, the
+recorder discards channel mappings rather than attributing later data to the
+wrong terminal. Subsystems such as SFTP are not terminal recordings.
+The admin API's live session stream is independent of on-disk recording.
+
 ### asciicast
 
 recording the screen in `asciicast` format <https://docs.asciinema.org/manual/asciicast/v2/>
@@ -349,7 +480,7 @@ To use it, start sshpiperd with `--screen-recording-format asciicast` and `--scr
     ... do some commands
     exit
 
-    asciinema play /path/to/recordingdir/<conn_guid>/shell-channel-0.cast
+    asciinema play /path/to/recordingdir/<conn_guid>/<conn_guid>-shell-channel-0.cast
 
     ```
 

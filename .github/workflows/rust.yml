@@ -56,10 +56,10 @@ jobs:
         run: cargo test --locked --doc
       - name: OpenSSH interoperability
         run: cargo test --locked --test openssh -- --ignored
-      - name: Build daemon and unchanged plugin
+      - name: Build daemon and interoperability plugins
         run: |
           cargo build --locked --bin sshpiperd
-          go build -tags full -o target/interop/ ../plugin/fixed
+          go build -tags full -o target/interop/ ../plugin/fixed ../plugin/yaml ../plugin/workingdir ../plugin/screenrecorder
       - name: Independent Go SSH interoperability
         shell: pwsh
         run: |

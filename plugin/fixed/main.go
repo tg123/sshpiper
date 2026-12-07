@@ -33,6 +33,9 @@ func main() {
 			}
 
 			return &libplugin.SshPiperPluginConfig{
+				Peer: &libplugin.PeerConfig{SupportsV1: true, Lookup: func(*libplugin.ConnMeta) (libplugin.RouteDecision, error) {
+					return libplugin.RouteDecision_CLAIM, nil
+				}},
 				PasswordCallback: func(conn libplugin.ConnMetadata, password []byte) (*libplugin.Upstream, error) {
 					slog.Info("routing", "target", target)
 					return &libplugin.Upstream{

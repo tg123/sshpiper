@@ -14,6 +14,7 @@ use serde_json::Value;
 use crate::config::Config;
 
 const PLUGINS: &[&str] = &[
+    "screenrecorder",
     "workingdir",
     "yaml",
     "fixed",

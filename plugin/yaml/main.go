@@ -31,7 +31,9 @@ func main() {
 		},
 		CreateConfig: func(c *cli.Context) (*libplugin.SshPiperPluginConfig, error) {
 			skel := skel.NewSkelPlugin(plugin.listPipe)
-			return skel.CreateConfig(), nil
+			config := skel.CreateConfig()
+			config.Peer = &libplugin.PeerConfig{SupportsV1: true, Lookup: skel.Lookup}
+			return config, nil
 		},
 	})
 }

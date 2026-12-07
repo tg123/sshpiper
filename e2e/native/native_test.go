@@ -58,6 +58,7 @@ func testNativeE2E(t *testing.T, lifecycle func(*testing.T, *nativeSuite)) {
 		"lua":             testLua,
 		"failtoban":       testFailtoban,
 		"metrics":         testMetrics,
+		"screenrecorder":  testScreenRecorder,
 		"revtunnel":       testRevtunnel,
 	}
 	var release struct {

@@ -6,7 +6,7 @@ RUN apk add --no-cache build-base protobuf
 ENV PROTOC=/usr/bin/protoc
 WORKDIR /src
 COPY rust/ rust/
-COPY libplugin/plugin.proto libplugin/plugin.proto
+COPY libplugin/plugin.proto libplugin/peer.proto libplugin/
 COPY libplugin/connovergrpc/connovergrpc.proto libplugin/connovergrpc/connovergrpc.proto
 COPY libadmin/admin.proto libadmin/admin.proto
 RUN --mount=type=cache,target=/usr/local/cargo/registry \

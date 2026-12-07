@@ -70,14 +70,32 @@ func (p *SkelPlugin) CreateConfig() *libplugin.SshPiperPluginConfig {
 	}
 }
 
+// Lookup checks route ownership without reading keys or testing credentials.
+func (p *SkelPlugin) Lookup(conn *libplugin.ConnMeta) (libplugin.RouteDecision, error) {
+	pipes, err := p.listPipe(conn)
+	if err != nil {
+		return libplugin.RouteDecision_DENY, err
+	}
+	for _, pipe := range pipes {
+		for _, from := range pipe.From() {
+			to, err := from.MatchConn(conn)
+			if err != nil {
+				return libplugin.RouteDecision_DENY, err
+			}
+			if to != nil {
+				return libplugin.RouteDecision_CLAIM, nil
+			}
+		}
+	}
+	return libplugin.RouteDecision_NO_MATCH, nil
+}
+
 func (p *SkelPlugin) SupportedMethods(conn libplugin.ConnMetadata) ([]string, error) {
 	set := make(map[string]bool)
-
 	pipes, err := p.listPipe(conn)
 	if err != nil {
 		return nil, err
 	}
-
 	for _, pipe := range pipes {
 		for _, from := range pipe.From() {
 

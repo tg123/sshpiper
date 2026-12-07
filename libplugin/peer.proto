@@ -1,0 +1,122 @@
+syntax = "proto3";
+
+package libplugin;
+option go_package = "github.com/tg123/sshpiper/libplugin";
+
+import "plugin.proto";
+
+service PluginV2 {
+  rpc Register(RegisterRequest) returns (Registration);
+  rpc Lookup(LookupRequest) returns (LookupResponse);
+  rpc Challenge(stream KeyboardInteractiveAuthMessage) returns (stream KeyboardInteractiveAuthMessage);
+  rpc AuthFailed(AuthFailureEvent) returns (Ack);
+  // A gap precedes any live-pipe inventory, sent one entry at a time.
+  rpc Recover(stream OutcomeRecovery) returns (Ack);
+  rpc FilterPacket(PacketSample) returns (FilterResult);
+  rpc ObservePackets(stream PacketBatch) returns (Ack);
+  rpc Deliver(PluginMessage) returns (Ack);
+  // Reverse RPCs travel on the same stdio transport. One request/response
+  // at a time per instance; sender identity is assigned by the daemon.
+  rpc Host(stream HostReply) returns (stream HostRequest);
+}
+
+message AcceptedPeer {
+  string instance_id = 1;
+  repeated string callbacks = 2;
+}
+message RegisterRequest {
+  uint32 version = 1;
+  string instance_id = 2;
+  repeated AcceptedPeer previous = 3;
+}
+message Registration {
+  repeated string callbacks = 1;
+  // Typed v1 RPCs available to route.auth, including optional VerifyHostKey
+  // and CreateConn. Remote signing is selected by the owner's Upstream.
+  repeated string route_operations = 2;
+  repeated string topics = 3;
+  bool host_stream = 4;
+}
+message LookupRequest { ConnMeta meta = 1; }
+enum RouteDecision {
+  ROUTE_UNSPECIFIED = 0;
+  NO_MATCH = 1;
+  CLAIM = 2;
+  DENY = 3;
+}
+message LookupResponse { RouteDecision decision = 1; }
+message AuthFailureEvent {
+  ConnMeta meta = 1;
+  bool upstream = 2;
+  string method = 3;
+  repeated AuthMethod allowed_methods = 4;
+}
+message OutcomeGap {
+  uint64 auth_failed = 1;
+  uint64 create_failed = 2;
+  uint64 started = 3;
+  uint64 closed = 4;
+  // Auth and create failures, coalesced by IP rather than TCP source port.
+  // With more than 256 distinct sources, these are lower bounds.
+  map<string, uint64> failures_by_ip = 5;
+  uint64 unattributed_failures = 6;
+}
+message OutcomeRecovery {
+  oneof item {
+    OutcomeGap gap = 1;
+    // Identity and downstream address/user only; never an auth attestation.
+    ConnMeta open_pipe = 2;
+  }
+}
+message Ack {}
+enum PacketDirection {
+  TO_UPSTREAM = 0;
+  TO_DOWNSTREAM = 1;
+}
+message PacketSample {
+  string pipe_id = 1;
+  PacketDirection direction = 2;
+  bytes payload = 3; // SSH message number and body, after authentication.
+  uint64 sequence = 4;
+  int64 unix_nanos = 5;
+}
+message FilterResult {
+  enum Decision { INVALID = 0; PASS = 1; DROP = 2; }
+  Decision decision = 1;
+  bool detach = 2;
+}
+// One bounded stream per observer and established pipe. A finished batch
+// is explicit: EOF or an RPC failure without it means incomplete capture.
+message PacketBatch {
+  string pipe_id = 1;
+  string user_name = 2;
+  repeated PacketSample packets = 3;
+  uint64 lost_before = 4;
+  bool finished = 5;
+}
+message DetachPacketHook { string pipe_id = 1; string callback = 2; }
+message PluginMessage {
+  string sender = 1;
+  string topic = 2;
+  bytes payload = 3;
+}
+message Publication { string topic = 1; bytes payload = 2; }
+message Directed { string instance_id = 1; Publication message = 2; }
+message SharedValue { string key = 1; bytes value = 2; }
+message SharedKey { string key = 1; }
+message HostRequest {
+  oneof operation {
+    Publication publish = 1;
+    Directed send = 2;
+    SharedValue save = 3;
+    SharedKey load = 4;
+    // Sent after startup work (including any initial Load/Save) completes.
+    Ack ready = 5;
+    DetachPacketHook detach = 6;
+  }
+}
+message HostReply {
+  string error = 1;
+  bool found = 2;
+  bytes value = 3;
+}

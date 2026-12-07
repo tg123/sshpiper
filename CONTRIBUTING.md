@@ -20,7 +20,7 @@ cd sshpiper
 ```
 
 The daemon is the Cargo workspace under `rust/`. The root Go module contains
-the unchanged plugins, SDK, and administration tools and uses upstream
+the plugins, SDK, and administration tools and uses upstream
 `golang.org/x/crypto`. No crypto fork, nested daemon Go module, or submodule is needed.
 
 Build the daemon with `cargo build --locked --release --manifest-path rust/Cargo.toml`.
@@ -82,25 +82,32 @@ The plugins are responsible to figure out how to authenticate `downstream` and m
 ### plugin
 
 The plugin is typically a grpc server that accepts requests from `sshpiperd`.
-The unchanged wire protocol is defined in [plugin.proto](./libplugin/plugin.proto).
+The typed SSH exchanges are defined in [plugin.proto](./libplugin/plugin.proto).
+V2 adds [peer.proto](./libplugin/peer.proto) for ordered registration, lookup,
+challenges, messaging and daemon-wide data. After editing either schema,
+run `go generate ./libplugin` with `protoc`, `protoc-gen-go` and
+`protoc-gen-go-grpc` on PATH. See [combining callbacks](README.md#combining-callbacks-plugin-protocol-v2)
+for dispatch and compatibility rules.
 
 In most of the cases, the plugin connects with `sshpiperd` via `stdin/stdout`. The [ioconn](./libplugin/ioconn/) wraps stdin/stdout to net.Conn for grpc use.
 `sshpiperd` also supports to create remote grpc connections to a plugin deploy in a different machine.
 
 ## Your first plugin
 
-[fixed](./plugin/fixed/) and [simplematch](./plugin/simplematch/) are two good examples of plugins.
-They are very simple and just less than 50 lines of code.
+[fixed](./plugin/fixed/) and [simplemath](./plugin/simplemath/) demonstrate a
+route and a keyboard-interactive challenge, respectively.
 
 Take `fixed` as an example:
 
 ```
 &libplugin.SshPiperPluginConfig{
+    Peer: &libplugin.PeerConfig{Lookup: func(*libplugin.ConnMeta) (libplugin.RouteDecision, error) {
+        return libplugin.RouteDecision_CLAIM, nil
+    }},
     PasswordCallback: func(conn libplugin.ConnMetadata, password []byte) (*libplugin.Upstream, error) {
         return &libplugin.Upstream{
-            Host:          host,
-            Port:          int32(port),
-            IgnoreHostKey: true,
+            Uri:           "tcp://" + target,
+            KnownHostsData: knownHosts,
             Auth:          libplugin.CreatePasswordAuth(password),
         }, nil
     },

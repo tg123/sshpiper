@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"sync"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
@@ -81,8 +82,15 @@ func newPrometheusMetrics(collectPipeCreateErrors, collectUpstreamAuthFailures b
 	metrics := &prometheusMetrics{
 		registry:        registry,
 		openConnections: openConnections,
+		open:            make(map[pipeLabels]map[string]struct{}),
+		coalesced: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: "sshpiper", Name: "coalesced_outcomes_total",
+			Help: "Outcome events summarized during subscriber queue overflow, by callback",
+		}, []string{"callback"}),
 	}
+	registry.MustRegister(metrics.coalesced)
 	config := &libplugin.SshPiperPluginConfig{
+		Peer:              &libplugin.PeerConfig{SupportsV1: true, Recover: metrics.recover},
 		PipeStartCallback: metrics.pipeStartCallback,
 		PipeErrorCallback: metrics.pipeErrorCallback,
 	}
@@ -122,9 +130,37 @@ func newPrometheusMetrics(collectPipeCreateErrors, collectUpstreamAuthFailures b
 type prometheusMetrics struct {
 	registry *prometheus.Registry
 
+	mu                   sync.Mutex
+	open                 map[pipeLabels]map[string]struct{}
 	openConnections      *prometheus.GaugeVec
+	coalesced            *prometheus.CounterVec
 	pipeCreateErrors     *prometheus.CounterVec
 	upstreamAuthFailures *prometheus.CounterVec
+}
+
+type pipeLabels struct{ addr, user string }
+
+func (ms *prometheusMetrics) recover(item *libplugin.OutcomeRecovery) {
+	if conn := item.GetOpenPipe(); conn != nil {
+		ms.pipeStartCallback(conn)
+		return
+	}
+	if gap := item.GetGap(); gap != nil {
+		if gap.Started != 0 || gap.Closed != 0 {
+			ms.mu.Lock()
+			clear(ms.open)
+			ms.openConnections.Reset()
+			ms.mu.Unlock()
+		}
+		for callback, count := range map[string]uint64{
+			"auth.failed": gap.AuthFailed, "pipe.create_failed": gap.CreateFailed,
+			"pipe.started": gap.Started, "pipe.closed": gap.Closed,
+		} {
+			if count != 0 {
+				ms.coalesced.WithLabelValues(callback).Add(float64(count))
+			}
+		}
+	}
 }
 
 func (ms *prometheusMetrics) ListenAndServe(addr string) error {
@@ -137,16 +173,30 @@ func (ms *prometheusMetrics) ListenAndServe(addr string) error {
 }
 
 func (ms *prometheusMetrics) pipeStartCallback(conn libplugin.ConnMetadata) {
-	gauge, err := ms.openConnections.GetMetricWithLabelValues(conn.RemoteAddr(), conn.User())
-	if err != nil {
-		slog.Error("failed to fetch gauge for pipe start callback", "error", err)
-		return
+	ms.mu.Lock()
+	defer ms.mu.Unlock()
+	key := pipeLabels{conn.RemoteAddr(), conn.User()}
+	ids := ms.open[key]
+	if ids == nil {
+		ids = make(map[string]struct{})
+		ms.open[key] = ids
 	}
-	gauge.Inc()
+	ids[conn.UniqueID()] = struct{}{}
+	ms.openConnections.WithLabelValues(key.addr, key.user).Set(float64(len(ids)))
 }
 
 func (ms *prometheusMetrics) pipeErrorCallback(conn libplugin.ConnMetadata, _ error) {
-	ms.openConnections.DeleteLabelValues(conn.RemoteAddr(), conn.User())
+	ms.mu.Lock()
+	defer ms.mu.Unlock()
+	key := pipeLabels{conn.RemoteAddr(), conn.User()}
+	ids := ms.open[key]
+	delete(ids, conn.UniqueID())
+	if len(ids) == 0 {
+		delete(ms.open, key)
+		ms.openConnections.DeleteLabelValues(key.addr, key.user)
+	} else {
+		ms.openConnections.WithLabelValues(key.addr, key.user).Set(float64(len(ids)))
+	}
 }
 
 func (ms *prometheusMetrics) pipeCreateErrorCallback(remoteAddr string, _ error) {

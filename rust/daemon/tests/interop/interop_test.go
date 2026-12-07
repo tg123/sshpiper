@@ -8,6 +8,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -103,7 +104,7 @@ func startDaemon(t testing.TB, command *exec.Cmd, address string) *lockedBuffer 
 	}
 }
 
-func daemonHostKey(t *testing.T) (ssh.Signer, string) {
+func daemonHostKey(t testing.TB) (ssh.Signer, string) {
 	t.Helper()
 	_, private, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -215,6 +216,7 @@ func TestRustDaemonUnchangedFixedPlugin(t *testing.T) {
 		"--screen-recording-dir", filepath.Join(temp, "recordings"),
 		"--admin-grpc-port", adminPort, "--admin-grpc-insecure",
 		plugin, "--target", listener.Addr().String())
+	command.Env = append(os.Environ(), "SSHPIPERD_PLUGIN_PATH="+filepath.Dir(plugin))
 	logs := startDaemon(t, command, address)
 	var banners []string
 	clientConfig := &ssh.ClientConfig{
@@ -246,6 +248,9 @@ func TestRustDaemonUnchangedFixedPlugin(t *testing.T) {
 	}
 	session, err := client.NewSession()
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := session.Setenv("LANG", "C"); err != nil {
 		t.Fatal(err)
 	}
 	output, err := session.CombinedOutput("probe")
@@ -312,6 +317,10 @@ func TestRustDaemonUnchangedFixedPlugin(t *testing.T) {
 	recording, err := os.ReadFile(casts[0])
 	if err != nil || !bytes.Contains(recording, []byte("rust-daemon:injected")) {
 		t.Fatalf("recording missing session output: err=%v data=%s", err, recording)
+	}
+	var header struct{ Env map[string]string }
+	if err := json.Unmarshal(bytes.SplitN(recording, []byte("\n"), 2)[0], &header); err != nil || len(header.Env) != 1 || header.Env["LANG"] != "C" {
+		t.Fatalf("recording must contain the client's environment, not daemon-injected values: %v, %v", header.Env, err)
 	}
 }
 

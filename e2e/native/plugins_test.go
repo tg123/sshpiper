@@ -69,6 +69,24 @@ func (s *nativeSuite) route(t *testing.T, address, user string) *ssh.Client {
 	return client
 }
 
+func testScreenRecorder(t *testing.T, s *nativeSuite) {
+	dir := t.TempDir()
+	p := startDaemon(t, s.daemon, s.keyPath, []string{"SSHPIPERD_PLUGIN_PATH=" + filepath.Dir(s.plugins["screenrecorder"])},
+		"--screen-recording-dir", dir, s.plugins["fixed"], "--target", s.upstream)
+	s.route(t, p.waitReady(t), "user").Close()
+	waitFor(t, "external screen recording", func() bool {
+		files, err := filepath.Glob(filepath.Join(dir, "*", "*.cast"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(files) != 1 {
+			return false
+		}
+		data, err := os.ReadFile(files[0])
+		return err == nil && bytes.Contains(data, []byte(`"o"`)) && bytes.Contains(data, []byte("user"))
+	})
+}
+
 func testFixed(t *testing.T, s *nativeSuite) {
 	piper := s.start(t, s.plugins["fixed"], "--target", s.upstream)
 	address := piper.waitReady(t)
@@ -332,10 +350,19 @@ func testMetrics(t *testing.T, s *nativeSuite) {
 	})
 	_, err = dialPiper(t, address, s.signer, "wrong password")
 	requireAuthenticationFailure(t, err)
+	// An upstream auth rejection isn't a pipe setup failure. Exercise both.
+	broken, err := net.DialTimeout("tcp", address, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	setupPeer := broken.LocalAddr().String()
+	if err := broken.Close(); err != nil {
+		t.Fatal(err)
+	}
 	waitFor(t, "authentication and pipe creation error counters", func() bool {
 		body := scrape()
 		return regexp.MustCompile(`(?m)^sshpiper_upstream_auth_failures\{method="password",remote_addr="[^"]+",user="user"\} [1-9][0-9]*\n`).MatchString(body) &&
-			regexp.MustCompile(`(?m)^sshpiper_pipe_create_errors\{remote_addr="[^"]+"\} [1-9][0-9]*\n`).MatchString(body)
+			strings.Contains(body, fmt.Sprintf("sshpiper_pipe_create_errors{remote_addr=%q} 1\n", setupPeer))
 	})
 }
 
