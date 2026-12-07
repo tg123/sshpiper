@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
@@ -880,18 +881,24 @@ func TestDefaultHostKeys(t *testing.T) {
 		t.Fatalf("restart changed host keys: %v -> %v", first, restart)
 	}
 
-	// An existing Ed25519-only installation must keep its pinned identity.
 	legacyDir := t.TempDir()
 	legacy := generateTestKey(t, legacyDir, "ssh_host_ed25519_key")
-	pinned := ssh.FingerprintSHA256(legacy.PublicKey())
+	legacyPath := filepath.Join(legacyDir, "ssh_host_ed25519_key")
+	original := mustReadFile(t, legacyPath)
 	readOnly := newTestCLIContext(t, map[string]string{"server-key-dir": legacyDir, "server-key-generate-mode": "disable"})
-	signers, err := loadHostKeys(readOnly)
-	if err != nil || len(signers) != 1 || ssh.FingerprintSHA256(signers[0].PublicKey()) != pinned {
-		t.Fatalf("disable did not load just the existing identity: %v, %v", signers, err)
+	if _, err := loadHostKeys(readOnly); err == nil || !strings.Contains(err.Error(), "no server key found") {
+		t.Fatalf("expected no default key in an Ed25519-only directory, got %v", err)
 	}
 	upgraded := load(newTestCLIContext(t, map[string]string{"server-key-dir": legacyDir}))
-	if len(upgraded) != 3 || upgraded[ssh.KeyAlgoED25519] != pinned || upgraded[ssh.KeyAlgoECDSA384] == "" || upgraded[ssh.KeyAlgoMLDSA44Ed25519] == "" {
+	if len(upgraded) != 2 || upgraded[ssh.KeyAlgoECDSA384] == "" || upgraded[ssh.KeyAlgoMLDSA44Ed25519] == "" {
 		t.Fatalf("unexpected host keys after upgrade: %v", upgraded)
+	}
+	if !bytes.Equal(mustReadFile(t, legacyPath), original) {
+		t.Fatal("upgrade modified the existing Ed25519 key file")
+	}
+	explicit := load(newTestCLIContext(t, map[string]string{"server-key": legacyPath}))
+	if len(explicit) != 1 || explicit[ssh.KeyAlgoED25519] != ssh.FingerprintSHA256(legacy.PublicKey()) {
+		t.Fatalf("explicit Ed25519 key did not retain its fingerprint: %v", explicit)
 	}
 }
 

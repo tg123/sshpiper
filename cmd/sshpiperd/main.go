@@ -150,7 +150,7 @@ func main() {
 			&cli.StringSliceFlag{
 				Name:        "default-host-key-algos",
 				Usage:       "managed host key algorithms to offer downstream clients (repeatable or comma-separated)",
-				DefaultText: "ssh-mldsa44-ed25519,ecdsa-sha2-nistp384, plus ssh-ed25519 if present",
+				DefaultText: "ssh-mldsa44-ed25519,ecdsa-sha2-nistp384",
 				EnvVars:     []string{"SSHPIPERD_DEFAULT_HOST_KEY_ALGOS"},
 			},
 			&cli.StringFlag{

@@ -22,6 +22,9 @@ const (
 
 func TestDefaultHostKeys(t *testing.T) {
 	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "ssh_host_ed25519_key"), []byte(testprivatekey), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	addr, port := nextAvailablePiperAddress()
 	piper, _, _, err := runCmd("/sshpiperd/sshpiperd", "-p", port, "--server-key-dir", dir,
 		"/sshpiperd/plugins/fixed", "--target", "host-password:2222")
@@ -30,6 +33,11 @@ func TestDefaultHostKeys(t *testing.T) {
 	}
 	defer killCmd(piper)
 	waitForEndpointReady(addr)
+
+	out, err := exec.Command("ssh-9.8p1", "-o", "BatchMode=yes", "-o", "HostKeyAlgorithms=ssh-ed25519", "-p", port, "user@127.0.0.1", "true").CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "no matching host key type found") {
+		t.Fatalf("expected plain Ed25519 host key negotiation to fail: %v\n%s", err, out)
+	}
 
 	for _, tc := range []struct{ client, hostKey string }{
 		{openssh106, "ssh_host_mldsa44_ed25519_key"},

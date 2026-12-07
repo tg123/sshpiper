@@ -108,9 +108,14 @@ On first start, `sshpiperd` generates an ECDSA P-384 host key
 (`ssh_host_ecdsa_p384_key`) and a hybrid host key (`ssh_host_mldsa44_ed25519_key`)
 in `/etc/ssh` (override with `--server-key-dir`). The curve-specific filename
 avoids overwriting OpenSSH's `ssh_host_ecdsa_key`, which may use a different curve.
-On upgrade, `sshpiperd` also loads an existing `ssh_host_ed25519_key`, so clients
-that pinned it can keep connecting. Persist the directory across container replacements.
-For a read-only directory, use `--server-key-generate-mode disable`.
+Persist the directory across container replacements. For a read-only directory,
+use `--server-key-generate-mode disable`.
+
+On upgrade, an existing `ssh_host_ed25519_key` is left untouched but is not
+offered by default. If clients have pinned that key, set
+`--default-host-key-algos=ssh-mldsa44-ed25519,ecdsa-sha2-nistp384,ssh-ed25519`
+to keep offering it alongside the defaults, or use `--server-key` with its path
+to offer only that identity.
 
 Both default keys are offered on the same port. Older clients such as OpenSSH 8.0
 can use P-384; OpenSSH 10.6 can prefer the hybrid signature with
