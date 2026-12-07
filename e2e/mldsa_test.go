@@ -69,7 +69,7 @@ func TestDefaultHostKeys(t *testing.T) {
 }
 
 func TestDefaultHostKeyPolicyEnv(t *testing.T) {
-	t.Setenv("SSHPIPERD_SERVER_KEY_GENERATE_TYPE", "ed25519,"+mldsaKeyAlgo)
+	t.Setenv("SSHPIPERD_SERVER_KEY_GENERATE_TYPE", "ecdsa,"+mldsaKeyAlgo)
 	t.Setenv("SSHPIPERD_DEFAULT_HOST_KEY_ALGOS", mldsaKeyAlgo)
 	addr, port := nextAvailablePiperAddress()
 	piper, _, _, err := runCmd("/sshpiperd/sshpiperd", "-p", port, "--server-key-dir", t.TempDir(),

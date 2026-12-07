@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"golang.org/x/crypto/ssh"
 	"golang.org/x/sys/unix"
 )
 
@@ -28,7 +29,7 @@ func TestGenerateSshKeyRetriesAfterWriteFailure(t *testing.T) {
 				t.Error(err)
 			}
 		})
-		if err := generateSshKey(keyfile, "ed25519", false); !errors.Is(err, unix.EFBIG) {
+		if err := generateSshKey(keyfile, ssh.KeyAlgoECDSA384, false); !errors.Is(err, unix.EFBIG) {
 			t.Fatalf("generateSshKey: got %v, want EFBIG", err)
 		}
 		return
@@ -40,7 +41,7 @@ func TestGenerateSshKeyRetriesAfterWriteFailure(t *testing.T) {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("limited child: %v\n%s", err, out)
 	}
-	if err := generateSshKey(keyfile, "ed25519", false); err != nil {
+	if err := generateSshKey(keyfile, ssh.KeyAlgoECDSA384, false); err != nil {
 		t.Fatalf("retry after failed write: %v", err)
 	}
 }

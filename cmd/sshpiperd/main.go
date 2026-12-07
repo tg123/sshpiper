@@ -176,7 +176,7 @@ func main() {
 			},
 			&cli.StringFlag{
 				Name:        "server-key-generate-type",
-				Usage:       "comma-separated host key types to generate: ecdsa (ecdsa-sha2-nistp384), ed25519, ssh-mldsa44-ed25519; an explicit key file takes one type",
+				Usage:       "comma-separated host key types to generate: ecdsa (ecdsa-sha2-nistp384), ssh-mldsa44-ed25519; an explicit key file takes one type",
 				DefaultText: "ecdsa,ssh-mldsa44-ed25519 for the default keys; ecdsa for an explicit key file",
 				EnvVars:     []string{"SSHPIPERD_SERVER_KEY_GENERATE_TYPE"},
 			},

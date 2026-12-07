@@ -124,16 +124,18 @@ preference determines the host signature, independently of the key exchange:
 stock OpenSSH 10.6 already prefers hybrid `mlkem768x25519-sha256` key exchange.
 
 Use `--server-key-generate-type` or `SSHPIPERD_SERVER_KEY_GENERATE_TYPE` to select
-which keys to generate. For example, `ed25519,ssh-mldsa44-ed25519` keeps the
-previous pair. A single explicit `--server-key` file takes one type; if generation
-is enabled and no type is specified, it defaults to ECDSA P-384.
+which keys to generate: `ecdsa` (P-384) and `ssh-mldsa44-ed25519` are supported.
+If an older generation setting includes plain `ed25519`, unset it to use the
+default pair and opt in as shown above to keep serving the existing key.
+A single explicit `--server-key` file takes one type; if generation is enabled
+and no type is specified, it defaults to ECDSA P-384.
 
 Use `--default-host-key-algos` or `SSHPIPERD_DEFAULT_HOST_KEY_ALGOS` to limit
 which managed keys are offered. For example, `ecdsa-sha2-nistp384` offers only
-P-384, and `ssh-mldsa44-ed25519` requires the hybrid signature. Explicitly
-allowing `ssh-ed25519` also provisions that key when generation is enabled and
-no generation types were specified. This policy does not affect explicit key
-files, inline keys, certificates, or user authentication.
+P-384, and `ssh-mldsa44-ed25519` requires the hybrid signature. Allowing
+`ssh-ed25519` only loads an existing key; it never creates or rotates one.
+This policy does not affect explicit key files, inline keys, certificates, or
+user authentication.
 
 ## Run simple demo
 
