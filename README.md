@@ -203,7 +203,7 @@ bash e2e/macos/run.sh
 Both runners use the shared `e2e/native` suite. It reads `.goreleaser.yaml` to
 build every plugin shipped for the current OS and fails if any release plugin
 lacks a native E2E scenario. The daemon and plugins run from paths containing
-spaces. Windows and macOS currently ship the same eight plugins:
+spaces. Windows and macOS ship the same set of plugins:
 
 | Plugin | Native E2E behavior |
 | --- | --- |
@@ -214,6 +214,7 @@ spaces. Windows and macOS currently ship the same eight plugins:
 | `lua` | Script-based routing, username remapping, and rejection |
 | `failtoban` | Chaining with `fixed`, banning after failed authentication, and loopback allowlisting |
 | `metrics` | Chaining with `fixed`, HTTP connection gauge lifecycle, authentication and pipe-creation error counters |
+| `screenrecorder` | External recording of real command output through the existing daemon flags |
 | `revtunnel` | Public-key registration, password-authenticated reverse forwarding, native file session store, and revocation |
 
 On Windows, the suite also checks plugin termination when the daemon is forcibly
@@ -381,6 +382,42 @@ flag and no conversion of v1 errors into `NoMatch`.
 On older daemons, the SDK refuses to advertise a v2 peer as v1 unless its author
 explicitly supplies a complete v1 configuration and sets `PeerConfig.SupportsV1`.
 
+### Post-authentication packet hooks
+
+Plaintext packet access is **off by default**. Grant a trusted v2 plugin access
+by instance ID, callback, direction (`up` means toward the upstream), and
+decimal SSH message numbers. Both the plugin registration and the operator
+grant are required; a mismatch fails startup. For example:
+
+```sh
+sshpiperd --packet-hook audit:observe:up:80 --packet-hook audit:observe:down:81,82 \
+  fixed --target upstream:22 -- audit
+```
+
+`packet.filter` (`PeerConfig.FilterPacket`) can pass the original bytes or
+drop the message, but cannot rewrite or inject packets. Matching filters run
+in CLI order before relay policy; an error, invalid decision, or ten-second
+timeout closes that pipe. Select drops with care: dropping an SSH message
+whose peer expects a reply can stall that operation. A filter may also detach
+itself in the same response, independently of pass/drop.
+
+`packet.observe` (`PeerConfig.ObservePackets`) receives immutable batches of
+peer payloads selected for forwarding after filtering and policy. A payload
+starts with its SSH message-number byte, even when there is no channel.
+Each sample has a pipe ID, direction, per-direction sequence and capture time.
+Locally generated replies, injected environment variables, authentication and
+key exchange are not forwarded peer packets. Unmatched traffic makes no RPC.
+`PeerHost.Detach` stops just the named hook of the calling instance on one
+pipe; already in-flight work may finish.
+
+Observers do not backpressure SSH. Each observer has a 4 MiB shared queue
+budget and at most 64 queued samples per pipe; batches contain at most eight
+samples. `lost_before` explicitly marks capture loss, including trailing loss
+in the `finished` batch. An RPC ending without that batch is incomplete.
+`libplugin/packet.Decoder` optionally associates both directions with channels,
+handles close and ID reuse, and lets a consumer ignore one channel without
+detaching the hook. Discard its mappings after a gap.
+
 ### icons
 
  * 🔀: routing plugin
@@ -406,6 +443,30 @@ Plugin list
 
 ## Screen recording
 
+The `screenrecorder` plugin, not the daemon, writes recording files. The
+existing `--screen-recording-dir`, `--screen-recording-format`, and
+`--username-as-recorddir` options launch the bundled recorder with a narrow
+output-recording grant, without changing how v1 plugins authenticate. Leave
+the directory unset to disable it. For custom installations, place the
+executable in `plugins` next to `sshpiperd`, or set `SSHPIPERD_PLUGIN_PATH` to
+its directory. Startup fails if the requested plugin is missing.
+
+Equivalently, on an all-v2 listener, configure the recorder as an ordinary
+peer instead of using the compatibility flags:
+
+```sh
+sshpiperd --packet-hook screenrecorder:observe:up:90,91,92,97,98 \
+  --packet-hook screenrecorder:observe:down:90,91,92,94,95,97 \
+  fixed --target upstream:22 -- screenrecorder --dir /var/lib/sshpiper/recordings
+```
+
+Recording is best-effort, not a mandatory audit gate. An active recording
+has a `<pipe-id>.incomplete` marker; it is removed only after the stream
+finishes without gaps and its files close successfully. On a gap, the
+recorder discards channel mappings rather than attributing later data to the
+wrong terminal. Subsystems such as SFTP are not terminal recordings.
+The admin API's live session stream is independent of on-disk recording.
+
 ### asciicast
 
 recording the screen in `asciicast` format <https://docs.asciinema.org/manual/asciicast/v2/>
@@ -419,7 +480,7 @@ To use it, start sshpiperd with `--screen-recording-format asciicast` and `--scr
     ... do some commands
     exit
 
-    asciinema play /path/to/recordingdir/<conn_guid>/shell-channel-0.cast
+    asciinema play /path/to/recordingdir/<conn_guid>/<conn_guid>-shell-channel-0.cast
 
     ```
 

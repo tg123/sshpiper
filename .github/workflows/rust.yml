@@ -59,7 +59,7 @@ jobs:
       - name: Build daemon and interoperability plugins
         run: |
           cargo build --locked --bin sshpiperd
-          go build -tags full -o target/interop/ ../plugin/fixed ../plugin/yaml ../plugin/workingdir
+          go build -tags full -o target/interop/ ../plugin/fixed ../plugin/yaml ../plugin/workingdir ../plugin/screenrecorder
       - name: Independent Go SSH interoperability
         shell: pwsh
         run: |

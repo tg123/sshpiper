@@ -31,7 +31,7 @@ import (
 	"google.golang.org/grpc"
 )
 
-func servePlugin(t *testing.T, config libplugin.SshPiperPluginConfig) []string {
+func servePlugin(t testing.TB, config libplugin.SshPiperPluginConfig) []string {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

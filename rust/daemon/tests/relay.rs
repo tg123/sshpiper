@@ -14,7 +14,7 @@ use sshpiperd::{
     config::Config,
     plugin::BoxConnection,
     proto::{admin::Session, plugin::ConnMeta},
-    relay::{recording_root, relay},
+    relay::relay,
 };
 use tokio::{io::duplex, task::JoinHandle, time::timeout};
 
@@ -98,7 +98,6 @@ async fn start(arguments: &[&str], env: HashMap<String, String>) -> Relay {
     parameters.extend_from_slice(arguments);
     parameters.push("plugin");
     let config = Arc::new(Config::try_parse_from(parameters).unwrap());
-    let root = recording_root(&config).unwrap();
     let session = Authenticated {
         downstream,
         upstream,
@@ -117,7 +116,7 @@ async fn start(arguments: &[&str], env: HashMap<String, String>) -> Relay {
     (
         client,
         server,
-        tokio::spawn(relay(session, config, root, live)),
+        tokio::spawn(relay(session, config, None, live)),
     )
 }
 
@@ -355,18 +354,10 @@ async fn rejects_channel_ids_reused_before_upstream_close() {
 }
 
 #[tokio::test]
-async fn recordings_exclude_injected_environment() {
+async fn injected_environment_precedes_shell() {
     timeout(Duration::from_secs(20), async {
-        let directory = tempfile::tempdir().unwrap();
         let (mut client, mut server, task) = start(
-            &[
-                "--inject-env",
-                "CLI_SECRET=from-cli",
-                "--screen-recording-dir",
-                directory.path().to_str().unwrap(),
-                "--screen-recording-format",
-                "asciicast",
-            ],
+            &["--inject-env", "CLI_SECRET=from-cli"],
             HashMap::from([("PLUGIN_SECRET".into(), "from-plugin".into())]),
         )
         .await;
@@ -392,17 +383,6 @@ async fn recordings_exclude_injected_environment() {
                 request(7, "shell", &[]),
             ]
         );
-        let recording = std::fs::read_to_string(
-            directory
-                .path()
-                .join("session")
-                .join("session-shell-channel-0.cast"),
-        )
-        .unwrap();
-        let header: serde_json::Value =
-            serde_json::from_str(recording.lines().next().unwrap()).unwrap();
-        assert_eq!(header["env"], serde_json::json!({"LANG": "C"}));
-        assert!(!recording.contains("from-"), "{recording}");
         drop((client, server));
         let _ = task.await.unwrap();
     })

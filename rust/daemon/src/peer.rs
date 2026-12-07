@@ -236,6 +236,8 @@ pub(crate) fn validate(id: &str, reg: &Registration, previous: &[AcceptedPeer]) 
                     | "pipe.started"
                     | "pipe.closed"
                     | "auth.banner"
+                    | "packet.filter"
+                    | "packet.observe"
             ),
             "unsupported callback {callback} for {id}"
         );
@@ -359,6 +361,7 @@ struct Subscriber {
 struct Bus {
     subscribers: Vec<Subscriber>,
     global: GlobalContext,
+    packet_peers: Vec<Arc<crate::packet_hooks::PacketPeer>>,
 }
 
 impl Bus {
@@ -402,6 +405,12 @@ impl Bus {
                 send.message.context("missing message")?,
             )?,
             Operation::Ready(_) => bail!("duplicate host ready"),
+            Operation::Detach(req) => self
+                .packet_peers
+                .iter()
+                .find(|p| p.instance() == sender)
+                .context("no packet hooks for sender")?
+                .detach(req)?,
         }
         Ok(HostReply::default())
     }
@@ -410,6 +419,7 @@ impl Bus {
 pub(crate) async fn start_bus(
     peers: Vec<(String, Channel, Registration)>,
     global: GlobalContext,
+    packet_peers: Vec<Arc<crate::packet_hooks::PacketPeer>>,
     tasks: &mut JoinSet<Result<()>>,
 ) -> Result<()> {
     let mut subscribers = Vec::new();
@@ -445,6 +455,7 @@ pub(crate) async fn start_bus(
     let bus = Arc::new(Bus {
         subscribers,
         global,
+        packet_peers,
     });
     let mut startup = Vec::new();
     for (id, channel, initialized) in hosts {
@@ -568,6 +579,7 @@ mod tests {
         let listener = || Bus {
             subscribers: Vec::new(),
             global: global.clone(),
+            packet_peers: Vec::new(),
         };
         let (one, two) = (listener(), listener());
         let save = |bus: &Bus, key: String, len| {

@@ -22,7 +22,7 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-func peerDaemon(t *testing.T, key string, plugins ...[]string) (*exec.Cmd, string) {
+func peerDaemon(t testing.TB, key string, plugins ...[]string) (*exec.Cmd, string) {
 	t.Helper()
 	address := freeAddress(t)
 	_, port, _ := net.SplitHostPort(address)

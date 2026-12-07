@@ -73,6 +73,101 @@ func (RouteDecision) EnumDescriptor() ([]byte, []int) {
 	return file_peer_proto_rawDescGZIP(), []int{0}
 }
 
+type PacketDirection int32
+
+const (
+	PacketDirection_TO_UPSTREAM   PacketDirection = 0
+	PacketDirection_TO_DOWNSTREAM PacketDirection = 1
+)
+
+// Enum value maps for PacketDirection.
+var (
+	PacketDirection_name = map[int32]string{
+		0: "TO_UPSTREAM",
+		1: "TO_DOWNSTREAM",
+	}
+	PacketDirection_value = map[string]int32{
+		"TO_UPSTREAM":   0,
+		"TO_DOWNSTREAM": 1,
+	}
+)
+
+func (x PacketDirection) Enum() *PacketDirection {
+	p := new(PacketDirection)
+	*p = x
+	return p
+}
+
+func (x PacketDirection) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (PacketDirection) Descriptor() protoreflect.EnumDescriptor {
+	return file_peer_proto_enumTypes[1].Descriptor()
+}
+
+func (PacketDirection) Type() protoreflect.EnumType {
+	return &file_peer_proto_enumTypes[1]
+}
+
+func (x PacketDirection) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use PacketDirection.Descriptor instead.
+func (PacketDirection) EnumDescriptor() ([]byte, []int) {
+	return file_peer_proto_rawDescGZIP(), []int{1}
+}
+
+type FilterResult_Decision int32
+
+const (
+	FilterResult_INVALID FilterResult_Decision = 0
+	FilterResult_PASS    FilterResult_Decision = 1
+	FilterResult_DROP    FilterResult_Decision = 2
+)
+
+// Enum value maps for FilterResult_Decision.
+var (
+	FilterResult_Decision_name = map[int32]string{
+		0: "INVALID",
+		1: "PASS",
+		2: "DROP",
+	}
+	FilterResult_Decision_value = map[string]int32{
+		"INVALID": 0,
+		"PASS":    1,
+		"DROP":    2,
+	}
+)
+
+func (x FilterResult_Decision) Enum() *FilterResult_Decision {
+	p := new(FilterResult_Decision)
+	*p = x
+	return p
+}
+
+func (x FilterResult_Decision) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (FilterResult_Decision) Descriptor() protoreflect.EnumDescriptor {
+	return file_peer_proto_enumTypes[2].Descriptor()
+}
+
+func (FilterResult_Decision) Type() protoreflect.EnumType {
+	return &file_peer_proto_enumTypes[2]
+}
+
+func (x FilterResult_Decision) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use FilterResult_Decision.Descriptor instead.
+func (FilterResult_Decision) EnumDescriptor() ([]byte, []int) {
+	return file_peer_proto_rawDescGZIP(), []int{10, 0}
+}
+
 type AcceptedPeer struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	InstanceId    string                 `protobuf:"bytes,1,opt,name=instance_id,json=instanceId,proto3" json:"instance_id,omitempty"`
@@ -616,6 +711,264 @@ func (*Ack) Descriptor() ([]byte, []int) {
 	return file_peer_proto_rawDescGZIP(), []int{8}
 }
 
+type PacketSample struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	PipeId        string                 `protobuf:"bytes,1,opt,name=pipe_id,json=pipeId,proto3" json:"pipe_id,omitempty"`
+	Direction     PacketDirection        `protobuf:"varint,2,opt,name=direction,proto3,enum=libplugin.PacketDirection" json:"direction,omitempty"`
+	Payload       []byte                 `protobuf:"bytes,3,opt,name=payload,proto3" json:"payload,omitempty"` // SSH message number and body, after authentication.
+	Sequence      uint64                 `protobuf:"varint,4,opt,name=sequence,proto3" json:"sequence,omitempty"`
+	UnixNanos     int64                  `protobuf:"varint,5,opt,name=unix_nanos,json=unixNanos,proto3" json:"unix_nanos,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PacketSample) Reset() {
+	*x = PacketSample{}
+	mi := &file_peer_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PacketSample) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PacketSample) ProtoMessage() {}
+
+func (x *PacketSample) ProtoReflect() protoreflect.Message {
+	mi := &file_peer_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PacketSample.ProtoReflect.Descriptor instead.
+func (*PacketSample) Descriptor() ([]byte, []int) {
+	return file_peer_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *PacketSample) GetPipeId() string {
+	if x != nil {
+		return x.PipeId
+	}
+	return ""
+}
+
+func (x *PacketSample) GetDirection() PacketDirection {
+	if x != nil {
+		return x.Direction
+	}
+	return PacketDirection_TO_UPSTREAM
+}
+
+func (x *PacketSample) GetPayload() []byte {
+	if x != nil {
+		return x.Payload
+	}
+	return nil
+}
+
+func (x *PacketSample) GetSequence() uint64 {
+	if x != nil {
+		return x.Sequence
+	}
+	return 0
+}
+
+func (x *PacketSample) GetUnixNanos() int64 {
+	if x != nil {
+		return x.UnixNanos
+	}
+	return 0
+}
+
+type FilterResult struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Decision      FilterResult_Decision  `protobuf:"varint,1,opt,name=decision,proto3,enum=libplugin.FilterResult_Decision" json:"decision,omitempty"`
+	Detach        bool                   `protobuf:"varint,2,opt,name=detach,proto3" json:"detach,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *FilterResult) Reset() {
+	*x = FilterResult{}
+	mi := &file_peer_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *FilterResult) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*FilterResult) ProtoMessage() {}
+
+func (x *FilterResult) ProtoReflect() protoreflect.Message {
+	mi := &file_peer_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use FilterResult.ProtoReflect.Descriptor instead.
+func (*FilterResult) Descriptor() ([]byte, []int) {
+	return file_peer_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *FilterResult) GetDecision() FilterResult_Decision {
+	if x != nil {
+		return x.Decision
+	}
+	return FilterResult_INVALID
+}
+
+func (x *FilterResult) GetDetach() bool {
+	if x != nil {
+		return x.Detach
+	}
+	return false
+}
+
+// One bounded stream per observer and established pipe. A finished batch
+// is explicit: EOF or an RPC failure without it means incomplete capture.
+type PacketBatch struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	PipeId        string                 `protobuf:"bytes,1,opt,name=pipe_id,json=pipeId,proto3" json:"pipe_id,omitempty"`
+	UserName      string                 `protobuf:"bytes,2,opt,name=user_name,json=userName,proto3" json:"user_name,omitempty"`
+	Packets       []*PacketSample        `protobuf:"bytes,3,rep,name=packets,proto3" json:"packets,omitempty"`
+	LostBefore    uint64                 `protobuf:"varint,4,opt,name=lost_before,json=lostBefore,proto3" json:"lost_before,omitempty"`
+	Finished      bool                   `protobuf:"varint,5,opt,name=finished,proto3" json:"finished,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PacketBatch) Reset() {
+	*x = PacketBatch{}
+	mi := &file_peer_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PacketBatch) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PacketBatch) ProtoMessage() {}
+
+func (x *PacketBatch) ProtoReflect() protoreflect.Message {
+	mi := &file_peer_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PacketBatch.ProtoReflect.Descriptor instead.
+func (*PacketBatch) Descriptor() ([]byte, []int) {
+	return file_peer_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *PacketBatch) GetPipeId() string {
+	if x != nil {
+		return x.PipeId
+	}
+	return ""
+}
+
+func (x *PacketBatch) GetUserName() string {
+	if x != nil {
+		return x.UserName
+	}
+	return ""
+}
+
+func (x *PacketBatch) GetPackets() []*PacketSample {
+	if x != nil {
+		return x.Packets
+	}
+	return nil
+}
+
+func (x *PacketBatch) GetLostBefore() uint64 {
+	if x != nil {
+		return x.LostBefore
+	}
+	return 0
+}
+
+func (x *PacketBatch) GetFinished() bool {
+	if x != nil {
+		return x.Finished
+	}
+	return false
+}
+
+type DetachPacketHook struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	PipeId        string                 `protobuf:"bytes,1,opt,name=pipe_id,json=pipeId,proto3" json:"pipe_id,omitempty"`
+	Callback      string                 `protobuf:"bytes,2,opt,name=callback,proto3" json:"callback,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DetachPacketHook) Reset() {
+	*x = DetachPacketHook{}
+	mi := &file_peer_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DetachPacketHook) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DetachPacketHook) ProtoMessage() {}
+
+func (x *DetachPacketHook) ProtoReflect() protoreflect.Message {
+	mi := &file_peer_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DetachPacketHook.ProtoReflect.Descriptor instead.
+func (*DetachPacketHook) Descriptor() ([]byte, []int) {
+	return file_peer_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *DetachPacketHook) GetPipeId() string {
+	if x != nil {
+		return x.PipeId
+	}
+	return ""
+}
+
+func (x *DetachPacketHook) GetCallback() string {
+	if x != nil {
+		return x.Callback
+	}
+	return ""
+}
+
 type PluginMessage struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Sender        string                 `protobuf:"bytes,1,opt,name=sender,proto3" json:"sender,omitempty"`
@@ -627,7 +980,7 @@ type PluginMessage struct {
 
 func (x *PluginMessage) Reset() {
 	*x = PluginMessage{}
-	mi := &file_peer_proto_msgTypes[9]
+	mi := &file_peer_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -639,7 +992,7 @@ func (x *PluginMessage) String() string {
 func (*PluginMessage) ProtoMessage() {}
 
 func (x *PluginMessage) ProtoReflect() protoreflect.Message {
-	mi := &file_peer_proto_msgTypes[9]
+	mi := &file_peer_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -652,7 +1005,7 @@ func (x *PluginMessage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PluginMessage.ProtoReflect.Descriptor instead.
 func (*PluginMessage) Descriptor() ([]byte, []int) {
-	return file_peer_proto_rawDescGZIP(), []int{9}
+	return file_peer_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *PluginMessage) GetSender() string {
@@ -686,7 +1039,7 @@ type Publication struct {
 
 func (x *Publication) Reset() {
 	*x = Publication{}
-	mi := &file_peer_proto_msgTypes[10]
+	mi := &file_peer_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -698,7 +1051,7 @@ func (x *Publication) String() string {
 func (*Publication) ProtoMessage() {}
 
 func (x *Publication) ProtoReflect() protoreflect.Message {
-	mi := &file_peer_proto_msgTypes[10]
+	mi := &file_peer_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -711,7 +1064,7 @@ func (x *Publication) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Publication.ProtoReflect.Descriptor instead.
 func (*Publication) Descriptor() ([]byte, []int) {
-	return file_peer_proto_rawDescGZIP(), []int{10}
+	return file_peer_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *Publication) GetTopic() string {
@@ -738,7 +1091,7 @@ type Directed struct {
 
 func (x *Directed) Reset() {
 	*x = Directed{}
-	mi := &file_peer_proto_msgTypes[11]
+	mi := &file_peer_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -750,7 +1103,7 @@ func (x *Directed) String() string {
 func (*Directed) ProtoMessage() {}
 
 func (x *Directed) ProtoReflect() protoreflect.Message {
-	mi := &file_peer_proto_msgTypes[11]
+	mi := &file_peer_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -763,7 +1116,7 @@ func (x *Directed) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Directed.ProtoReflect.Descriptor instead.
 func (*Directed) Descriptor() ([]byte, []int) {
-	return file_peer_proto_rawDescGZIP(), []int{11}
+	return file_peer_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *Directed) GetInstanceId() string {
@@ -790,7 +1143,7 @@ type SharedValue struct {
 
 func (x *SharedValue) Reset() {
 	*x = SharedValue{}
-	mi := &file_peer_proto_msgTypes[12]
+	mi := &file_peer_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -802,7 +1155,7 @@ func (x *SharedValue) String() string {
 func (*SharedValue) ProtoMessage() {}
 
 func (x *SharedValue) ProtoReflect() protoreflect.Message {
-	mi := &file_peer_proto_msgTypes[12]
+	mi := &file_peer_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -815,7 +1168,7 @@ func (x *SharedValue) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SharedValue.ProtoReflect.Descriptor instead.
 func (*SharedValue) Descriptor() ([]byte, []int) {
-	return file_peer_proto_rawDescGZIP(), []int{12}
+	return file_peer_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *SharedValue) GetKey() string {
@@ -841,7 +1194,7 @@ type SharedKey struct {
 
 func (x *SharedKey) Reset() {
 	*x = SharedKey{}
-	mi := &file_peer_proto_msgTypes[13]
+	mi := &file_peer_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -853,7 +1206,7 @@ func (x *SharedKey) String() string {
 func (*SharedKey) ProtoMessage() {}
 
 func (x *SharedKey) ProtoReflect() protoreflect.Message {
-	mi := &file_peer_proto_msgTypes[13]
+	mi := &file_peer_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -866,7 +1219,7 @@ func (x *SharedKey) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SharedKey.ProtoReflect.Descriptor instead.
 func (*SharedKey) Descriptor() ([]byte, []int) {
-	return file_peer_proto_rawDescGZIP(), []int{13}
+	return file_peer_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *SharedKey) GetKey() string {
@@ -885,6 +1238,7 @@ type HostRequest struct {
 	//	*HostRequest_Save
 	//	*HostRequest_Load
 	//	*HostRequest_Ready
+	//	*HostRequest_Detach
 	Operation     isHostRequest_Operation `protobuf_oneof:"operation"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -892,7 +1246,7 @@ type HostRequest struct {
 
 func (x *HostRequest) Reset() {
 	*x = HostRequest{}
-	mi := &file_peer_proto_msgTypes[14]
+	mi := &file_peer_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -904,7 +1258,7 @@ func (x *HostRequest) String() string {
 func (*HostRequest) ProtoMessage() {}
 
 func (x *HostRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_peer_proto_msgTypes[14]
+	mi := &file_peer_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -917,7 +1271,7 @@ func (x *HostRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HostRequest.ProtoReflect.Descriptor instead.
 func (*HostRequest) Descriptor() ([]byte, []int) {
-	return file_peer_proto_rawDescGZIP(), []int{14}
+	return file_peer_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *HostRequest) GetOperation() isHostRequest_Operation {
@@ -972,6 +1326,15 @@ func (x *HostRequest) GetReady() *Ack {
 	return nil
 }
 
+func (x *HostRequest) GetDetach() *DetachPacketHook {
+	if x != nil {
+		if x, ok := x.Operation.(*HostRequest_Detach); ok {
+			return x.Detach
+		}
+	}
+	return nil
+}
+
 type isHostRequest_Operation interface {
 	isHostRequest_Operation()
 }
@@ -997,6 +1360,10 @@ type HostRequest_Ready struct {
 	Ready *Ack `protobuf:"bytes,5,opt,name=ready,proto3,oneof"`
 }
 
+type HostRequest_Detach struct {
+	Detach *DetachPacketHook `protobuf:"bytes,6,opt,name=detach,proto3,oneof"`
+}
+
 func (*HostRequest_Publish) isHostRequest_Operation() {}
 
 func (*HostRequest_Send) isHostRequest_Operation() {}
@@ -1006,6 +1373,8 @@ func (*HostRequest_Save) isHostRequest_Operation() {}
 func (*HostRequest_Load) isHostRequest_Operation() {}
 
 func (*HostRequest_Ready) isHostRequest_Operation() {}
+
+func (*HostRequest_Detach) isHostRequest_Operation() {}
 
 type HostReply struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -1018,7 +1387,7 @@ type HostReply struct {
 
 func (x *HostReply) Reset() {
 	*x = HostReply{}
-	mi := &file_peer_proto_msgTypes[15]
+	mi := &file_peer_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1030,7 +1399,7 @@ func (x *HostReply) String() string {
 func (*HostReply) ProtoMessage() {}
 
 func (x *HostReply) ProtoReflect() protoreflect.Message {
-	mi := &file_peer_proto_msgTypes[15]
+	mi := &file_peer_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1043,7 +1412,7 @@ func (x *HostReply) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HostReply.ProtoReflect.Descriptor instead.
 func (*HostReply) Descriptor() ([]byte, []int) {
-	return file_peer_proto_rawDescGZIP(), []int{15}
+	return file_peer_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *HostReply) GetError() string {
@@ -1113,7 +1482,31 @@ const file_peer_proto_rawDesc = "" +
 	"\x03gap\x18\x01 \x01(\v2\x15.libplugin.OutcomeGapH\x00R\x03gap\x122\n" +
 	"\topen_pipe\x18\x02 \x01(\v2\x13.libplugin.ConnMetaH\x00R\bopenPipeB\x06\n" +
 	"\x04item\"\x05\n" +
-	"\x03Ack\"W\n" +
+	"\x03Ack\"\xb6\x01\n" +
+	"\fPacketSample\x12\x17\n" +
+	"\apipe_id\x18\x01 \x01(\tR\x06pipeId\x128\n" +
+	"\tdirection\x18\x02 \x01(\x0e2\x1a.libplugin.PacketDirectionR\tdirection\x12\x18\n" +
+	"\apayload\x18\x03 \x01(\fR\apayload\x12\x1a\n" +
+	"\bsequence\x18\x04 \x01(\x04R\bsequence\x12\x1d\n" +
+	"\n" +
+	"unix_nanos\x18\x05 \x01(\x03R\tunixNanos\"\x91\x01\n" +
+	"\fFilterResult\x12<\n" +
+	"\bdecision\x18\x01 \x01(\x0e2 .libplugin.FilterResult.DecisionR\bdecision\x12\x16\n" +
+	"\x06detach\x18\x02 \x01(\bR\x06detach\"+\n" +
+	"\bDecision\x12\v\n" +
+	"\aINVALID\x10\x00\x12\b\n" +
+	"\x04PASS\x10\x01\x12\b\n" +
+	"\x04DROP\x10\x02\"\xb3\x01\n" +
+	"\vPacketBatch\x12\x17\n" +
+	"\apipe_id\x18\x01 \x01(\tR\x06pipeId\x12\x1b\n" +
+	"\tuser_name\x18\x02 \x01(\tR\buserName\x121\n" +
+	"\apackets\x18\x03 \x03(\v2\x17.libplugin.PacketSampleR\apackets\x12\x1f\n" +
+	"\vlost_before\x18\x04 \x01(\x04R\n" +
+	"lostBefore\x12\x1a\n" +
+	"\bfinished\x18\x05 \x01(\bR\bfinished\"G\n" +
+	"\x10DetachPacketHook\x12\x17\n" +
+	"\apipe_id\x18\x01 \x01(\tR\x06pipeId\x12\x1a\n" +
+	"\bcallback\x18\x02 \x01(\tR\bcallback\"W\n" +
 	"\rPluginMessage\x12\x16\n" +
 	"\x06sender\x18\x01 \x01(\tR\x06sender\x12\x14\n" +
 	"\x05topic\x18\x02 \x01(\tR\x05topic\x12\x18\n" +
@@ -1129,13 +1522,14 @@ const file_peer_proto_rawDesc = "" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\fR\x05value\"\x1d\n" +
 	"\tSharedKey\x12\x10\n" +
-	"\x03key\x18\x01 \x01(\tR\x03key\"\xfb\x01\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\"\xb2\x02\n" +
 	"\vHostRequest\x122\n" +
 	"\apublish\x18\x01 \x01(\v2\x16.libplugin.PublicationH\x00R\apublish\x12)\n" +
 	"\x04send\x18\x02 \x01(\v2\x13.libplugin.DirectedH\x00R\x04send\x12,\n" +
 	"\x04save\x18\x03 \x01(\v2\x16.libplugin.SharedValueH\x00R\x04save\x12*\n" +
 	"\x04load\x18\x04 \x01(\v2\x14.libplugin.SharedKeyH\x00R\x04load\x12&\n" +
-	"\x05ready\x18\x05 \x01(\v2\x0e.libplugin.AckH\x00R\x05readyB\v\n" +
+	"\x05ready\x18\x05 \x01(\v2\x0e.libplugin.AckH\x00R\x05ready\x125\n" +
+	"\x06detach\x18\x06 \x01(\v2\x1b.libplugin.DetachPacketHookH\x00R\x06detachB\v\n" +
 	"\toperation\"M\n" +
 	"\tHostReply\x12\x14\n" +
 	"\x05error\x18\x01 \x01(\tR\x05error\x12\x14\n" +
@@ -1145,14 +1539,19 @@ const file_peer_proto_rawDesc = "" +
 	"\x11ROUTE_UNSPECIFIED\x10\x00\x12\f\n" +
 	"\bNO_MATCH\x10\x01\x12\t\n" +
 	"\x05CLAIM\x10\x02\x12\b\n" +
-	"\x04DENY\x10\x032\xd4\x03\n" +
+	"\x04DENY\x10\x03*5\n" +
+	"\x0fPacketDirection\x12\x0f\n" +
+	"\vTO_UPSTREAM\x10\x00\x12\x11\n" +
+	"\rTO_DOWNSTREAM\x10\x012\xd2\x04\n" +
 	"\bPluginV2\x12?\n" +
 	"\bRegister\x12\x1a.libplugin.RegisterRequest\x1a\x17.libplugin.Registration\x12=\n" +
 	"\x06Lookup\x12\x18.libplugin.LookupRequest\x1a\x19.libplugin.LookupResponse\x12e\n" +
 	"\tChallenge\x12).libplugin.KeyboardInteractiveAuthMessage\x1a).libplugin.KeyboardInteractiveAuthMessage(\x010\x01\x129\n" +
 	"\n" +
 	"AuthFailed\x12\x1b.libplugin.AuthFailureEvent\x1a\x0e.libplugin.Ack\x127\n" +
-	"\aRecover\x12\x1a.libplugin.OutcomeRecovery\x1a\x0e.libplugin.Ack(\x01\x123\n" +
+	"\aRecover\x12\x1a.libplugin.OutcomeRecovery\x1a\x0e.libplugin.Ack(\x01\x12@\n" +
+	"\fFilterPacket\x12\x17.libplugin.PacketSample\x1a\x17.libplugin.FilterResult\x12:\n" +
+	"\x0eObservePackets\x12\x16.libplugin.PacketBatch\x1a\x0e.libplugin.Ack(\x01\x123\n" +
 	"\aDeliver\x12\x18.libplugin.PluginMessage\x1a\x0e.libplugin.Ack\x128\n" +
 	"\x04Host\x12\x14.libplugin.HostReply\x1a\x16.libplugin.HostRequest(\x010\x01B%Z#github.com/tg123/sshpiper/libpluginb\x06proto3"
 
@@ -1168,65 +1567,79 @@ func file_peer_proto_rawDescGZIP() []byte {
 	return file_peer_proto_rawDescData
 }
 
-var file_peer_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_peer_proto_msgTypes = make([]protoimpl.MessageInfo, 17)
+var file_peer_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
+var file_peer_proto_msgTypes = make([]protoimpl.MessageInfo, 21)
 var file_peer_proto_goTypes = []any{
 	(RouteDecision)(0),                     // 0: libplugin.RouteDecision
-	(*AcceptedPeer)(nil),                   // 1: libplugin.AcceptedPeer
-	(*RegisterRequest)(nil),                // 2: libplugin.RegisterRequest
-	(*Registration)(nil),                   // 3: libplugin.Registration
-	(*LookupRequest)(nil),                  // 4: libplugin.LookupRequest
-	(*LookupResponse)(nil),                 // 5: libplugin.LookupResponse
-	(*AuthFailureEvent)(nil),               // 6: libplugin.AuthFailureEvent
-	(*OutcomeGap)(nil),                     // 7: libplugin.OutcomeGap
-	(*OutcomeRecovery)(nil),                // 8: libplugin.OutcomeRecovery
-	(*Ack)(nil),                            // 9: libplugin.Ack
-	(*PluginMessage)(nil),                  // 10: libplugin.PluginMessage
-	(*Publication)(nil),                    // 11: libplugin.Publication
-	(*Directed)(nil),                       // 12: libplugin.Directed
-	(*SharedValue)(nil),                    // 13: libplugin.SharedValue
-	(*SharedKey)(nil),                      // 14: libplugin.SharedKey
-	(*HostRequest)(nil),                    // 15: libplugin.HostRequest
-	(*HostReply)(nil),                      // 16: libplugin.HostReply
-	nil,                                    // 17: libplugin.OutcomeGap.FailuresByIpEntry
-	(*ConnMeta)(nil),                       // 18: libplugin.ConnMeta
-	(AuthMethod)(0),                        // 19: libplugin.AuthMethod
-	(*KeyboardInteractiveAuthMessage)(nil), // 20: libplugin.KeyboardInteractiveAuthMessage
+	(PacketDirection)(0),                   // 1: libplugin.PacketDirection
+	(FilterResult_Decision)(0),             // 2: libplugin.FilterResult.Decision
+	(*AcceptedPeer)(nil),                   // 3: libplugin.AcceptedPeer
+	(*RegisterRequest)(nil),                // 4: libplugin.RegisterRequest
+	(*Registration)(nil),                   // 5: libplugin.Registration
+	(*LookupRequest)(nil),                  // 6: libplugin.LookupRequest
+	(*LookupResponse)(nil),                 // 7: libplugin.LookupResponse
+	(*AuthFailureEvent)(nil),               // 8: libplugin.AuthFailureEvent
+	(*OutcomeGap)(nil),                     // 9: libplugin.OutcomeGap
+	(*OutcomeRecovery)(nil),                // 10: libplugin.OutcomeRecovery
+	(*Ack)(nil),                            // 11: libplugin.Ack
+	(*PacketSample)(nil),                   // 12: libplugin.PacketSample
+	(*FilterResult)(nil),                   // 13: libplugin.FilterResult
+	(*PacketBatch)(nil),                    // 14: libplugin.PacketBatch
+	(*DetachPacketHook)(nil),               // 15: libplugin.DetachPacketHook
+	(*PluginMessage)(nil),                  // 16: libplugin.PluginMessage
+	(*Publication)(nil),                    // 17: libplugin.Publication
+	(*Directed)(nil),                       // 18: libplugin.Directed
+	(*SharedValue)(nil),                    // 19: libplugin.SharedValue
+	(*SharedKey)(nil),                      // 20: libplugin.SharedKey
+	(*HostRequest)(nil),                    // 21: libplugin.HostRequest
+	(*HostReply)(nil),                      // 22: libplugin.HostReply
+	nil,                                    // 23: libplugin.OutcomeGap.FailuresByIpEntry
+	(*ConnMeta)(nil),                       // 24: libplugin.ConnMeta
+	(AuthMethod)(0),                        // 25: libplugin.AuthMethod
+	(*KeyboardInteractiveAuthMessage)(nil), // 26: libplugin.KeyboardInteractiveAuthMessage
 }
 var file_peer_proto_depIdxs = []int32{
-	1,  // 0: libplugin.RegisterRequest.previous:type_name -> libplugin.AcceptedPeer
-	18, // 1: libplugin.LookupRequest.meta:type_name -> libplugin.ConnMeta
+	3,  // 0: libplugin.RegisterRequest.previous:type_name -> libplugin.AcceptedPeer
+	24, // 1: libplugin.LookupRequest.meta:type_name -> libplugin.ConnMeta
 	0,  // 2: libplugin.LookupResponse.decision:type_name -> libplugin.RouteDecision
-	18, // 3: libplugin.AuthFailureEvent.meta:type_name -> libplugin.ConnMeta
-	19, // 4: libplugin.AuthFailureEvent.allowed_methods:type_name -> libplugin.AuthMethod
-	17, // 5: libplugin.OutcomeGap.failures_by_ip:type_name -> libplugin.OutcomeGap.FailuresByIpEntry
-	7,  // 6: libplugin.OutcomeRecovery.gap:type_name -> libplugin.OutcomeGap
-	18, // 7: libplugin.OutcomeRecovery.open_pipe:type_name -> libplugin.ConnMeta
-	11, // 8: libplugin.Directed.message:type_name -> libplugin.Publication
-	11, // 9: libplugin.HostRequest.publish:type_name -> libplugin.Publication
-	12, // 10: libplugin.HostRequest.send:type_name -> libplugin.Directed
-	13, // 11: libplugin.HostRequest.save:type_name -> libplugin.SharedValue
-	14, // 12: libplugin.HostRequest.load:type_name -> libplugin.SharedKey
-	9,  // 13: libplugin.HostRequest.ready:type_name -> libplugin.Ack
-	2,  // 14: libplugin.PluginV2.Register:input_type -> libplugin.RegisterRequest
-	4,  // 15: libplugin.PluginV2.Lookup:input_type -> libplugin.LookupRequest
-	20, // 16: libplugin.PluginV2.Challenge:input_type -> libplugin.KeyboardInteractiveAuthMessage
-	6,  // 17: libplugin.PluginV2.AuthFailed:input_type -> libplugin.AuthFailureEvent
-	8,  // 18: libplugin.PluginV2.Recover:input_type -> libplugin.OutcomeRecovery
-	10, // 19: libplugin.PluginV2.Deliver:input_type -> libplugin.PluginMessage
-	16, // 20: libplugin.PluginV2.Host:input_type -> libplugin.HostReply
-	3,  // 21: libplugin.PluginV2.Register:output_type -> libplugin.Registration
-	5,  // 22: libplugin.PluginV2.Lookup:output_type -> libplugin.LookupResponse
-	20, // 23: libplugin.PluginV2.Challenge:output_type -> libplugin.KeyboardInteractiveAuthMessage
-	9,  // 24: libplugin.PluginV2.AuthFailed:output_type -> libplugin.Ack
-	9,  // 25: libplugin.PluginV2.Recover:output_type -> libplugin.Ack
-	9,  // 26: libplugin.PluginV2.Deliver:output_type -> libplugin.Ack
-	15, // 27: libplugin.PluginV2.Host:output_type -> libplugin.HostRequest
-	21, // [21:28] is the sub-list for method output_type
-	14, // [14:21] is the sub-list for method input_type
-	14, // [14:14] is the sub-list for extension type_name
-	14, // [14:14] is the sub-list for extension extendee
-	0,  // [0:14] is the sub-list for field type_name
+	24, // 3: libplugin.AuthFailureEvent.meta:type_name -> libplugin.ConnMeta
+	25, // 4: libplugin.AuthFailureEvent.allowed_methods:type_name -> libplugin.AuthMethod
+	23, // 5: libplugin.OutcomeGap.failures_by_ip:type_name -> libplugin.OutcomeGap.FailuresByIpEntry
+	9,  // 6: libplugin.OutcomeRecovery.gap:type_name -> libplugin.OutcomeGap
+	24, // 7: libplugin.OutcomeRecovery.open_pipe:type_name -> libplugin.ConnMeta
+	1,  // 8: libplugin.PacketSample.direction:type_name -> libplugin.PacketDirection
+	2,  // 9: libplugin.FilterResult.decision:type_name -> libplugin.FilterResult.Decision
+	12, // 10: libplugin.PacketBatch.packets:type_name -> libplugin.PacketSample
+	17, // 11: libplugin.Directed.message:type_name -> libplugin.Publication
+	17, // 12: libplugin.HostRequest.publish:type_name -> libplugin.Publication
+	18, // 13: libplugin.HostRequest.send:type_name -> libplugin.Directed
+	19, // 14: libplugin.HostRequest.save:type_name -> libplugin.SharedValue
+	20, // 15: libplugin.HostRequest.load:type_name -> libplugin.SharedKey
+	11, // 16: libplugin.HostRequest.ready:type_name -> libplugin.Ack
+	15, // 17: libplugin.HostRequest.detach:type_name -> libplugin.DetachPacketHook
+	4,  // 18: libplugin.PluginV2.Register:input_type -> libplugin.RegisterRequest
+	6,  // 19: libplugin.PluginV2.Lookup:input_type -> libplugin.LookupRequest
+	26, // 20: libplugin.PluginV2.Challenge:input_type -> libplugin.KeyboardInteractiveAuthMessage
+	8,  // 21: libplugin.PluginV2.AuthFailed:input_type -> libplugin.AuthFailureEvent
+	10, // 22: libplugin.PluginV2.Recover:input_type -> libplugin.OutcomeRecovery
+	12, // 23: libplugin.PluginV2.FilterPacket:input_type -> libplugin.PacketSample
+	14, // 24: libplugin.PluginV2.ObservePackets:input_type -> libplugin.PacketBatch
+	16, // 25: libplugin.PluginV2.Deliver:input_type -> libplugin.PluginMessage
+	22, // 26: libplugin.PluginV2.Host:input_type -> libplugin.HostReply
+	5,  // 27: libplugin.PluginV2.Register:output_type -> libplugin.Registration
+	7,  // 28: libplugin.PluginV2.Lookup:output_type -> libplugin.LookupResponse
+	26, // 29: libplugin.PluginV2.Challenge:output_type -> libplugin.KeyboardInteractiveAuthMessage
+	11, // 30: libplugin.PluginV2.AuthFailed:output_type -> libplugin.Ack
+	11, // 31: libplugin.PluginV2.Recover:output_type -> libplugin.Ack
+	13, // 32: libplugin.PluginV2.FilterPacket:output_type -> libplugin.FilterResult
+	11, // 33: libplugin.PluginV2.ObservePackets:output_type -> libplugin.Ack
+	11, // 34: libplugin.PluginV2.Deliver:output_type -> libplugin.Ack
+	21, // 35: libplugin.PluginV2.Host:output_type -> libplugin.HostRequest
+	27, // [27:36] is the sub-list for method output_type
+	18, // [18:27] is the sub-list for method input_type
+	18, // [18:18] is the sub-list for extension type_name
+	18, // [18:18] is the sub-list for extension extendee
+	0,  // [0:18] is the sub-list for field type_name
 }
 
 func init() { file_peer_proto_init() }
@@ -1239,20 +1652,21 @@ func file_peer_proto_init() {
 		(*OutcomeRecovery_Gap)(nil),
 		(*OutcomeRecovery_OpenPipe)(nil),
 	}
-	file_peer_proto_msgTypes[14].OneofWrappers = []any{
+	file_peer_proto_msgTypes[18].OneofWrappers = []any{
 		(*HostRequest_Publish)(nil),
 		(*HostRequest_Send)(nil),
 		(*HostRequest_Save)(nil),
 		(*HostRequest_Load)(nil),
 		(*HostRequest_Ready)(nil),
+		(*HostRequest_Detach)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_peer_proto_rawDesc), len(file_peer_proto_rawDesc)),
-			NumEnums:      1,
-			NumMessages:   17,
+			NumEnums:      3,
+			NumMessages:   21,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

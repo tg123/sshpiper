@@ -48,6 +48,13 @@ pub struct Config {
     #[arg(long, env = "SSHPIPERD_USERNAME_AS_RECORDDIR", default_value_t = false,
         action = clap::ArgAction::Set, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
     pub username_as_recorddir: bool,
+    /// Grant one peer access to established SSH messages: INSTANCE:filter|observe:up|down:TYPE[,TYPE...].
+    #[arg(
+        long = "packet-hook",
+        env = "SSHPIPERD_PACKET_HOOK",
+        value_delimiter = ';'
+    )]
+    pub packet_hooks: Vec<crate::packet_hooks::Grant>,
     #[arg(long, env = "SSHPIPERD_BANNERTEXT")]
     pub banner_text: Option<String>,
     #[arg(long, env = "SSHPIPERD_BANNERFILE")]
@@ -209,6 +216,29 @@ impl Config {
             &self.allowed_downstream_ciphers_algos,
             &self.allowed_downstream_macs_algos,
         )?)
+    }
+
+    pub(crate) fn recorder_command(&self) -> Result<Option<Vec<OsString>>> {
+        let Some(dir) = &self.screen_recording_dir else {
+            return Ok(None);
+        };
+        let bundled = std::env::current_exe()?
+            .with_file_name("plugins")
+            .join("screenrecorder");
+        let binary = plugin_executable(bundled).or_else(|| {
+            std::env::var_os("SSHPIPERD_PLUGIN_PATH").and_then(|path| plugin_executable(PathBuf::from(path).join("screenrecorder")))
+        }).ok_or_else(|| anyhow::anyhow!("screen recording requires the bundled screenrecorder plugin (or SSHPIPERD_PLUGIN_PATH)"))?;
+        let mut args = vec![
+            binary.into_os_string(),
+            "--dir".into(),
+            dir.into(),
+            "--format".into(),
+            (&self.screen_recording_format).into(),
+        ];
+        if self.username_as_recorddir {
+            args.push("--username-as-recorddir".into());
+        }
+        Ok(Some(args))
     }
 
     pub fn plugin_commands(&self) -> Result<Vec<Vec<OsString>>> {

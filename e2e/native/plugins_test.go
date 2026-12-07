@@ -69,6 +69,24 @@ func (s *nativeSuite) route(t *testing.T, address, user string) *ssh.Client {
 	return client
 }
 
+func testScreenRecorder(t *testing.T, s *nativeSuite) {
+	dir := t.TempDir()
+	p := startDaemon(t, s.daemon, s.keyPath, []string{"SSHPIPERD_PLUGIN_PATH=" + filepath.Dir(s.plugins["screenrecorder"])},
+		"--screen-recording-dir", dir, s.plugins["fixed"], "--target", s.upstream)
+	s.route(t, p.waitReady(t), "user").Close()
+	waitFor(t, "external screen recording", func() bool {
+		files, err := filepath.Glob(filepath.Join(dir, "*", "*.cast"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(files) != 1 {
+			return false
+		}
+		data, err := os.ReadFile(files[0])
+		return err == nil && bytes.Contains(data, []byte(`"o"`)) && bytes.Contains(data, []byte("user"))
+	})
+}
+
 func testFixed(t *testing.T, s *nativeSuite) {
 	piper := s.start(t, s.plugins["fixed"], "--target", s.upstream)
 	address := piper.waitReady(t)

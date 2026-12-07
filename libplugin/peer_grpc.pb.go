@@ -19,13 +19,15 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	PluginV2_Register_FullMethodName   = "/libplugin.PluginV2/Register"
-	PluginV2_Lookup_FullMethodName     = "/libplugin.PluginV2/Lookup"
-	PluginV2_Challenge_FullMethodName  = "/libplugin.PluginV2/Challenge"
-	PluginV2_AuthFailed_FullMethodName = "/libplugin.PluginV2/AuthFailed"
-	PluginV2_Recover_FullMethodName    = "/libplugin.PluginV2/Recover"
-	PluginV2_Deliver_FullMethodName    = "/libplugin.PluginV2/Deliver"
-	PluginV2_Host_FullMethodName       = "/libplugin.PluginV2/Host"
+	PluginV2_Register_FullMethodName       = "/libplugin.PluginV2/Register"
+	PluginV2_Lookup_FullMethodName         = "/libplugin.PluginV2/Lookup"
+	PluginV2_Challenge_FullMethodName      = "/libplugin.PluginV2/Challenge"
+	PluginV2_AuthFailed_FullMethodName     = "/libplugin.PluginV2/AuthFailed"
+	PluginV2_Recover_FullMethodName        = "/libplugin.PluginV2/Recover"
+	PluginV2_FilterPacket_FullMethodName   = "/libplugin.PluginV2/FilterPacket"
+	PluginV2_ObservePackets_FullMethodName = "/libplugin.PluginV2/ObservePackets"
+	PluginV2_Deliver_FullMethodName        = "/libplugin.PluginV2/Deliver"
+	PluginV2_Host_FullMethodName           = "/libplugin.PluginV2/Host"
 )
 
 // PluginV2Client is the client API for PluginV2 service.
@@ -38,6 +40,8 @@ type PluginV2Client interface {
 	AuthFailed(ctx context.Context, in *AuthFailureEvent, opts ...grpc.CallOption) (*Ack, error)
 	// A gap precedes any live-pipe inventory, sent one entry at a time.
 	Recover(ctx context.Context, opts ...grpc.CallOption) (grpc.ClientStreamingClient[OutcomeRecovery, Ack], error)
+	FilterPacket(ctx context.Context, in *PacketSample, opts ...grpc.CallOption) (*FilterResult, error)
+	ObservePackets(ctx context.Context, opts ...grpc.CallOption) (grpc.ClientStreamingClient[PacketBatch, Ack], error)
 	Deliver(ctx context.Context, in *PluginMessage, opts ...grpc.CallOption) (*Ack, error)
 	// Reverse RPCs travel on the same stdio transport. One request/response
 	// at a time per instance; sender identity is assigned by the daemon.
@@ -108,6 +112,29 @@ func (c *pluginV2Client) Recover(ctx context.Context, opts ...grpc.CallOption) (
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type PluginV2_RecoverClient = grpc.ClientStreamingClient[OutcomeRecovery, Ack]
 
+func (c *pluginV2Client) FilterPacket(ctx context.Context, in *PacketSample, opts ...grpc.CallOption) (*FilterResult, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(FilterResult)
+	err := c.cc.Invoke(ctx, PluginV2_FilterPacket_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *pluginV2Client) ObservePackets(ctx context.Context, opts ...grpc.CallOption) (grpc.ClientStreamingClient[PacketBatch, Ack], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &PluginV2_ServiceDesc.Streams[2], PluginV2_ObservePackets_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[PacketBatch, Ack]{ClientStream: stream}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type PluginV2_ObservePacketsClient = grpc.ClientStreamingClient[PacketBatch, Ack]
+
 func (c *pluginV2Client) Deliver(ctx context.Context, in *PluginMessage, opts ...grpc.CallOption) (*Ack, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(Ack)
@@ -120,7 +147,7 @@ func (c *pluginV2Client) Deliver(ctx context.Context, in *PluginMessage, opts ..
 
 func (c *pluginV2Client) Host(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[HostReply, HostRequest], error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	stream, err := c.cc.NewStream(ctx, &PluginV2_ServiceDesc.Streams[2], PluginV2_Host_FullMethodName, cOpts...)
+	stream, err := c.cc.NewStream(ctx, &PluginV2_ServiceDesc.Streams[3], PluginV2_Host_FullMethodName, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -141,6 +168,8 @@ type PluginV2Server interface {
 	AuthFailed(context.Context, *AuthFailureEvent) (*Ack, error)
 	// A gap precedes any live-pipe inventory, sent one entry at a time.
 	Recover(grpc.ClientStreamingServer[OutcomeRecovery, Ack]) error
+	FilterPacket(context.Context, *PacketSample) (*FilterResult, error)
+	ObservePackets(grpc.ClientStreamingServer[PacketBatch, Ack]) error
 	Deliver(context.Context, *PluginMessage) (*Ack, error)
 	// Reverse RPCs travel on the same stdio transport. One request/response
 	// at a time per instance; sender identity is assigned by the daemon.
@@ -169,6 +198,12 @@ func (UnimplementedPluginV2Server) AuthFailed(context.Context, *AuthFailureEvent
 }
 func (UnimplementedPluginV2Server) Recover(grpc.ClientStreamingServer[OutcomeRecovery, Ack]) error {
 	return status.Error(codes.Unimplemented, "method Recover not implemented")
+}
+func (UnimplementedPluginV2Server) FilterPacket(context.Context, *PacketSample) (*FilterResult, error) {
+	return nil, status.Error(codes.Unimplemented, "method FilterPacket not implemented")
+}
+func (UnimplementedPluginV2Server) ObservePackets(grpc.ClientStreamingServer[PacketBatch, Ack]) error {
+	return status.Error(codes.Unimplemented, "method ObservePackets not implemented")
 }
 func (UnimplementedPluginV2Server) Deliver(context.Context, *PluginMessage) (*Ack, error) {
 	return nil, status.Error(codes.Unimplemented, "method Deliver not implemented")
@@ -265,6 +300,31 @@ func _PluginV2_Recover_Handler(srv interface{}, stream grpc.ServerStream) error 
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type PluginV2_RecoverServer = grpc.ClientStreamingServer[OutcomeRecovery, Ack]
 
+func _PluginV2_FilterPacket_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(PacketSample)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PluginV2Server).FilterPacket(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PluginV2_FilterPacket_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PluginV2Server).FilterPacket(ctx, req.(*PacketSample))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PluginV2_ObservePackets_Handler(srv interface{}, stream grpc.ServerStream) error {
+	return srv.(PluginV2Server).ObservePackets(&grpc.GenericServerStream[PacketBatch, Ack]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type PluginV2_ObservePacketsServer = grpc.ClientStreamingServer[PacketBatch, Ack]
+
 func _PluginV2_Deliver_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(PluginMessage)
 	if err := dec(in); err != nil {
@@ -310,6 +370,10 @@ var PluginV2_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _PluginV2_AuthFailed_Handler,
 		},
 		{
+			MethodName: "FilterPacket",
+			Handler:    _PluginV2_FilterPacket_Handler,
+		},
+		{
 			MethodName: "Deliver",
 			Handler:    _PluginV2_Deliver_Handler,
 		},
@@ -324,6 +388,11 @@ var PluginV2_ServiceDesc = grpc.ServiceDesc{
 		{
 			StreamName:    "Recover",
 			Handler:       _PluginV2_Recover_Handler,
+			ClientStreams: true,
+		},
+		{
+			StreamName:    "ObservePackets",
+			Handler:       _PluginV2_ObservePackets_Handler,
 			ClientStreams: true,
 		},
 		{

@@ -12,6 +12,8 @@ service PluginV2 {
   rpc AuthFailed(AuthFailureEvent) returns (Ack);
   // A gap precedes any live-pipe inventory, sent one entry at a time.
   rpc Recover(stream OutcomeRecovery) returns (Ack);
+  rpc FilterPacket(PacketSample) returns (FilterResult);
+  rpc ObservePackets(stream PacketBatch) returns (Ack);
   rpc Deliver(PluginMessage) returns (Ack);
   // Reverse RPCs travel on the same stdio transport. One request/response
   // at a time per instance; sender identity is assigned by the daemon.
@@ -67,6 +69,32 @@ message OutcomeRecovery {
   }
 }
 message Ack {}
+enum PacketDirection {
+  TO_UPSTREAM = 0;
+  TO_DOWNSTREAM = 1;
+}
+message PacketSample {
+  string pipe_id = 1;
+  PacketDirection direction = 2;
+  bytes payload = 3; // SSH message number and body, after authentication.
+  uint64 sequence = 4;
+  int64 unix_nanos = 5;
+}
+message FilterResult {
+  enum Decision { INVALID = 0; PASS = 1; DROP = 2; }
+  Decision decision = 1;
+  bool detach = 2;
+}
+// One bounded stream per observer and established pipe. A finished batch
+// is explicit: EOF or an RPC failure without it means incomplete capture.
+message PacketBatch {
+  string pipe_id = 1;
+  string user_name = 2;
+  repeated PacketSample packets = 3;
+  uint64 lost_before = 4;
+  bool finished = 5;
+}
+message DetachPacketHook { string pipe_id = 1; string callback = 2; }
 message PluginMessage {
   string sender = 1;
   string topic = 2;
@@ -84,6 +112,7 @@ message HostRequest {
     SharedKey load = 4;
     // Sent after startup work (including any initial Load/Save) completes.
     Ack ready = 5;
+    DetachPacketHook detach = 6;
   }
 }
 message HostReply {

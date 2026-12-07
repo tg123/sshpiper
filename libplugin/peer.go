@@ -23,6 +23,9 @@ type PeerConfig struct {
 	Lookup     func(*ConnMeta) (RouteDecision, error)
 	Challenge  func(*ConnMeta, KeyboardInteractiveChallenge) error
 	AuthFailed func(*AuthFailureEvent)
+	// Packet hooks require an explicit operator grant for this instance.
+	FilterPacket   func(context.Context, *PacketSample) (*FilterResult, error)
+	ObservePackets func(PacketStream) error
 	// Recover handles a gap in outcome delivery, followed by the current open
 	// pipes if both lifecycle callbacks are subscribed and either was lost.
 	// Inventory and subsequent starts can name the same connection.
@@ -51,6 +54,12 @@ func (s *peerServer) Register(ctx context.Context, req *RegisterRequest) (*Regis
 	}
 	p := s.config.Peer
 	reg := &Registration{HostStream: p.Start != nil}
+	if p.FilterPacket != nil {
+		reg.Callbacks = append(reg.Callbacks, "packet.filter")
+	}
+	if p.ObservePackets != nil {
+		reg.Callbacks = append(reg.Callbacks, "packet.observe")
+	}
 	if p.Lookup != nil {
 		reg.Callbacks = append(reg.Callbacks, "route.lookup", "route.auth")
 	}
@@ -162,6 +171,30 @@ func (s *peerServer) Deliver(ctx context.Context, msg *PluginMessage) (*Ack, err
 	return &Ack{}, nil
 }
 
+// PacketStream is read-only. Consume through the explicit Finished batch;
+// an earlier EOF or RPC error means this pipe's capture is incomplete.
+type PacketStream interface {
+	Context() context.Context
+	Recv() (*PacketBatch, error)
+}
+
+func (s *peerServer) FilterPacket(ctx context.Context, packet *PacketSample) (*FilterResult, error) {
+	if cb := s.config.Peer.FilterPacket; cb != nil {
+		return cb(ctx, packet)
+	}
+	return nil, status.Error(codes.Unimplemented, "no packet.filter")
+}
+
+func (s *peerServer) ObservePackets(stream PluginV2_ObservePacketsServer) error {
+	if cb := s.config.Peer.ObservePackets; cb != nil {
+		if err := cb(stream); err != nil {
+			return err
+		}
+		return stream.SendAndClose(&Ack{})
+	}
+	return status.Error(codes.Unimplemented, "no packet.observe")
+}
+
 type hostCall struct {
 	request *HostRequest
 	result  chan *HostReply
@@ -174,6 +207,11 @@ type GlobalContext struct {
 
 type PeerHost struct {
 	GlobalContext *GlobalContext
+}
+
+func (h *PeerHost) Detach(ctx context.Context, pipeID, callback string) error {
+	_, err := h.GlobalContext.call(ctx, &HostRequest{Operation: &HostRequest_Detach{Detach: &DetachPacketHook{PipeId: pipeID, Callback: callback}}})
+	return err
 }
 
 func (g *GlobalContext) call(ctx context.Context, req *HostRequest) (*HostReply, error) {

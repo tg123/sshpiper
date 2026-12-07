@@ -173,6 +173,15 @@ builds:
       - *strip_ldflags
     tags:
       - full
+  - id: plugin_screenrecorder
+    env: [CGO_ENABLED=0]
+    goos: [linux, windows, darwin]
+    goarch: [amd64, arm64]
+    main: ./plugin/screenrecorder
+    binary: plugins/screenrecorder
+    flags: [*trimpath_flag]
+    ldflags: [*strip_ldflags]
+    tags: [full]
   - id: plugin_metrics
     env:
       - CGO_ENABLED=0
@@ -255,6 +264,7 @@ archives:
       - plugin_username_router
       - plugin_lua
       - plugin_metrics
+      - plugin_screenrecorder
       - plugin_revtunnel
       - sshpiperd_webadmin
       - sshpiperd_admin
@@ -274,6 +284,7 @@ dockers:
     ids: 
       - plugin_kubernetes
       - plugin_workingdir
+      - plugin_screenrecorder
     dockerfile: Dockerfile
     build_flag_templates:
       - "--platform=linux/amd64"
@@ -289,6 +300,7 @@ dockers:
     ids: 
       - plugin_kubernetes
       - plugin_workingdir
+      - plugin_screenrecorder
     goarch: arm64
     dockerfile: Dockerfile
     build_flag_templates:
@@ -371,6 +383,7 @@ release:
 
 snapcrafts:
   - ids:
+      - plugin_screenrecorder
       - plugin_workingdir
       - plugin_yaml
       - plugin_fixed

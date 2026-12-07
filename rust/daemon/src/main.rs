@@ -140,16 +140,10 @@ fn raise_open_file_limit() {
 
 async fn run(config: Arc<Config>) -> Result<()> {
     let identities = Arc::new(keys::host_identities(&config)?);
-    let root = relay::recording_root(&config)?;
     let active = ActiveSessions::default();
-    let mut runtime = Runtime::start(
-        config.plugin_commands()?,
-        &config.log_level,
-        Default::default(),
-        active.clone(),
-    )
-    .await?;
+    let mut runtime = Runtime::start(&config, Default::default(), active.clone()).await?;
     let plugins = Arc::new(runtime.plugins.clone());
+    let hooks = Arc::new(runtime.packet_peers.clone());
     let listener = TcpListener::bind((config.address.as_str(), config.port)).await?;
     let registry = Registry::new(&config, listener.local_addr()?.to_string(), active)?;
     let mut services = JoinSet::new();
@@ -184,7 +178,7 @@ async fn run(config: Arc<Config>) -> Result<()> {
                 if let Err(error) = stream.set_nodelay(true) {
                     tracing::debug!(%peer, %error, "failed to set TCP_NODELAY");
                 }
-                let (config, plugins, identities, root, registry) = (config.clone(), plugins.clone(), identities.clone(), root.clone(), registry.clone());
+                let (config, plugins, identities, hooks, registry) = (config.clone(), plugins.clone(), identities.clone(), hooks.clone(), registry.clone());
                 connections.spawn(async move {
                     let mut source = peer.to_string();
                     let session = {
@@ -218,7 +212,7 @@ async fn run(config: Arc<Config>) -> Result<()> {
                                     drop(session);
                                     Ok(())
                                 }
-                                _ = notices(&plugins, &meta, None) => relay::relay(session, config, root, live.clone()).await,
+                                _ = notices(&plugins, &meta, None) => relay::relay(session, config, sshpiperd::packet_hooks::PipeHooks::new(&hooks, &meta), live.clone()).await,
                             };
                             live.cancel.cancel();
                             registry.remove(&meta.uniq_id);

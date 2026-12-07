@@ -117,24 +117,33 @@ impl Plugin {
 
 pub struct Runtime {
     pub plugins: Vec<Plugin>,
+    pub packet_peers: Vec<Arc<crate::packet_hooks::PacketPeer>>,
     tasks: JoinSet<Result<()>>,
 }
 
 impl Runtime {
     pub async fn start(
-        commands: Vec<Vec<OsString>>,
-        level: &str,
+        config: &crate::config::Config,
         global: crate::peer::GlobalContext,
         active: crate::admin::ActiveSessions,
     ) -> Result<Self> {
         let mut runtime = Self {
             plugins: Vec::new(),
+            packet_peers: Vec::new(),
             tasks: JoinSet::new(),
         };
         let mut previous = Vec::new();
         let mut peers = Vec::new();
         let mut names = HashSet::new();
-        for command in commands {
+        let commands = config.plugin_commands()?;
+        let count = commands.len();
+        let mut grants = config.packet_hooks.clone();
+        for (index, command) in commands
+            .into_iter()
+            .chain(config.recorder_command()?)
+            .enumerate()
+        {
+            let recorder = index == count;
             let base = std::path::Path::new(&command[0])
                 .file_name()
                 .context("invalid plugin executable")?
@@ -173,6 +182,18 @@ impl Runtime {
                 Ok(reply) => {
                     let reg = reply.into_inner();
                     crate::peer::validate(&name, &reg, &previous)?;
+                    if recorder {
+                        if reg.callbacks != ["packet.observe"] {
+                            bail!("bundled screenrecorder must only register packet.observe");
+                        }
+                        grants.push(format!("{name}:observe:up:90,91,92,97,98").parse()?);
+                        grants.push(format!("{name}:observe:down:90,91,92,94,95,97").parse()?);
+                    }
+                    if let Some(hook) =
+                        crate::packet_hooks::PacketPeer::new(&name, channel.clone(), &reg, &grants)?
+                    {
+                        runtime.packet_peers.push(hook);
+                    }
                     previous.push(plugin::AcceptedPeer {
                         instance_id: name.clone(),
                         callbacks: reg.callbacks.clone(),
@@ -199,6 +220,9 @@ impl Runtime {
                     (true, callbacks)
                 }
                 Err(err) if err.code() == tonic::Code::Unimplemented => {
+                    if recorder {
+                        bail!("bundled screenrecorder does not support packet.observe");
+                    }
                     let callbacks = tokio::time::timeout(
                         crate::peer::RPC_TIMEOUT,
                         client.list_callbacks(plugin::ListCallbackRequest {}),
@@ -233,14 +257,14 @@ impl Runtime {
                 Err(err) => return Err(err).with_context(|| format!("registering {name}")),
             };
             if let Some(first) = runtime.plugins.first() {
-                if first.peer != peer {
+                if !recorder && first.peer != peer {
                     bail!(
                         "cannot mix v1 and v2 plugins on one listener: {} and {name}",
                         first.name
                     );
                 }
             }
-            let log_level = level.to_owned();
+            let log_level = config.log_level.clone();
             let log_name = name.clone();
             runtime.tasks.spawn(async move {
                 let result: Result<()> = async {
@@ -263,6 +287,9 @@ impl Runtime {
                 }
                 Ok(())
             });
+            if recorder {
+                continue;
+            } // Never insert the compatibility recorder into a v1 auth chain.
             runtime.plugins.push(Plugin {
                 events: peer.then(|| {
                     crate::peer::events(
@@ -279,7 +306,25 @@ impl Runtime {
                 peer,
             });
         }
-        crate::peer::start_bus(peers, global, &mut runtime.tasks).await?;
+        for grant in &grants {
+            if !runtime
+                .packet_peers
+                .iter()
+                .any(|p| p.instance() == grant.instance)
+            {
+                bail!(
+                    "packet-hook refers to unknown or unsupported peer {}",
+                    grant.instance
+                )
+            }
+        }
+        crate::peer::start_bus(
+            peers,
+            global,
+            runtime.packet_peers.clone(),
+            &mut runtime.tasks,
+        )
+        .await?;
         Ok(runtime)
     }
 
