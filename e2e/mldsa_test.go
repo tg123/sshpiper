@@ -33,7 +33,8 @@ func TestDefaultHostKeys(t *testing.T) {
 
 	for _, tc := range []struct{ client, hostKey string }{
 		{openssh106, "ssh_host_mldsa44_ed25519_key"},
-		{"ssh-9.8p1", "ssh_host_ed25519_key"},
+		{"ssh-9.8p1", "ssh_host_ecdsa_p384_key"},
+		{"ssh-8.0p1", "ssh_host_ecdsa_p384_key"},
 	} {
 		t.Run(tc.client, func(t *testing.T) {
 			pub, err := exec.Command(openssh106Keyg, "-y", "-f", filepath.Join(dir, tc.hostKey)).Output()

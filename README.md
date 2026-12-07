@@ -104,29 +104,31 @@ To run Go tests directly against an already-started Compose `host-password` serv
 
 ## Default server host keys
 
-On first start, `sshpiperd` creates `ssh_host_ed25519_key` and
-`ssh_host_mldsa44_ed25519_key` in `/etc/ssh` (override with `--server-key-dir`).
-It generates only missing keys and reuses existing identities, including the
-Ed25519 key from an older installation. Persist this directory across container
-replacements. For a read-only key directory, use `--server-key-generate-mode disable`.
-To request both types explicitly, set
-`--server-key-generate-type=ed25519,ssh-mldsa44-ed25519` or
-`SSHPIPERD_SERVER_KEY_GENERATE_TYPE=ed25519,ssh-mldsa44-ed25519`.
-An explicit key file takes only one type. Existing single-type, key-file,
-inline-key and certificate configurations keep their previous behavior.
+On first start, `sshpiperd` generates an ECDSA P-384 host key
+(`ssh_host_ecdsa_p384_key`) and a hybrid host key (`ssh_host_mldsa44_ed25519_key`)
+in `/etc/ssh` (override with `--server-key-dir`). The curve-specific filename
+avoids overwriting OpenSSH's `ssh_host_ecdsa_key`, which may use a different curve.
+On upgrade, `sshpiperd` also loads an existing `ssh_host_ed25519_key`, so clients
+that pinned it can keep connecting. Persist the directory across container replacements.
+For a read-only directory, use `--server-key-generate-mode disable`.
 
-Both host keys are offered on the same port. OpenSSH 9.8 can use Ed25519;
-OpenSSH 10.6 can prefer the hybrid signature with
+Both default keys are offered on the same port. Older clients such as OpenSSH 8.0
+can use P-384; OpenSSH 10.6 can prefer the hybrid signature with
 `HostKeyAlgorithms ^ssh-mldsa44-ed25519` in its client configuration. Client
 preference determines the host signature, independently of the key exchange:
 stock OpenSSH 10.6 already prefers hybrid `mlkem768x25519-sha256` key exchange.
 
+Use `--server-key-generate-type` or `SSHPIPERD_SERVER_KEY_GENERATE_TYPE` to select
+which keys to generate. For example, `ed25519,ssh-mldsa44-ed25519` keeps the
+previous pair. A single explicit `--server-key` file takes one type; if generation
+is enabled and no type is specified, it defaults to ECDSA P-384.
+
 Use `--default-host-key-algos` or `SSHPIPERD_DEFAULT_HOST_KEY_ALGOS` to limit
-which of the two identities the daemon offers. For example,
-`SSHPIPERD_DEFAULT_HOST_KEY_ALGOS=ssh-mldsa44-ed25519` requires the hybrid host
-signature; `ssh-ed25519` offers only the classical signature. Leave it unset
-or use `ssh-mldsa44-ed25519,ssh-ed25519` to allow both. This does not change
-which key files are generated, explicit key configurations, or user authentication.
+which managed keys are offered. For example, `ecdsa-sha2-nistp384` offers only
+P-384, and `ssh-mldsa44-ed25519` requires the hybrid signature. Explicitly
+allowing `ssh-ed25519` also provisions that key when generation is enabled and
+no generation types were specified. This policy does not affect explicit key
+files, inline keys, certificates, or user authentication.
 
 ## Run simple demo
 

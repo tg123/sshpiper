@@ -144,13 +144,13 @@ func main() {
 			&cli.StringFlag{
 				Name:    "server-key-dir",
 				Value:   "/etc/ssh",
-				Usage:   "directory for the default Ed25519 and hybrid ML-DSA/Ed25519 host keys",
+				Usage:   "directory for managed host keys (ECDSA P-384 and hybrid ML-DSA/Ed25519 by default)",
 				EnvVars: []string{"SSHPIPERD_SERVER_KEY_DIR"},
 			},
 			&cli.StringSliceFlag{
 				Name:        "default-host-key-algos",
-				Usage:       "host key algorithms to offer downstream clients when using the default key pair (repeatable or comma-separated)",
-				DefaultText: "ssh-mldsa44-ed25519,ssh-ed25519",
+				Usage:       "managed host key algorithms to offer downstream clients (repeatable or comma-separated)",
+				DefaultText: "ssh-mldsa44-ed25519,ecdsa-sha2-nistp384, plus ssh-ed25519 if present",
 				EnvVars:     []string{"SSHPIPERD_DEFAULT_HOST_KEY_ALGOS"},
 			},
 			&cli.StringFlag{
@@ -176,8 +176,8 @@ func main() {
 			},
 			&cli.StringFlag{
 				Name:        "server-key-generate-type",
-				Usage:       "comma-separated host key types to generate: ed25519, ssh-mldsa44-ed25519; an explicit key file takes one type",
-				DefaultText: "ed25519,ssh-mldsa44-ed25519 for the default keys; ed25519 for an explicit key file",
+				Usage:       "comma-separated host key types to generate: ecdsa (ecdsa-sha2-nistp384), ed25519, ssh-mldsa44-ed25519; an explicit key file takes one type",
+				DefaultText: "ecdsa,ssh-mldsa44-ed25519 for the default keys; ecdsa for an explicit key file",
 				EnvVars:     []string{"SSHPIPERD_SERVER_KEY_GENERATE_TYPE"},
 			},
 			&cli.DurationFlag{
