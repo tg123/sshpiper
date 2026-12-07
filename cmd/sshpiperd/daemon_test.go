@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
@@ -472,6 +473,20 @@ func TestLoadHostKeys(t *testing.T) {
 			"server-key-generate-mode": "always",
 		})
 
+		t.Run("certificate alone reuses its legacy Ed25519 key in always mode", func(t *testing.T) {
+			dir := t.TempDir()
+			pinned := generateTestKey(t, dir, ed25519HostKeyFile)
+			ctx := newTestCLIContext(t, map[string]string{
+				"server-key-dir":           dir,
+				"server-cert":              generateTestCert(t, pinned, dir, "host-cert.pub"),
+				"server-key-generate-mode": "always",
+			})
+			signers, err := loadHostKeys(ctx)
+			if err != nil || len(signers) != 1 || signers[0].PublicKey().Type() != ssh.CertAlgoED25519v01 {
+				t.Fatalf("expected the original certified identity: %v, %v", signers, err)
+			}
+		})
+
 		_, err := loadHostKeys(ctx)
 		if err == nil {
 			t.Fatal("expected error when cert doesn't match generated key, got nil")
@@ -778,8 +793,9 @@ func TestLoadHostKeysGenerateType(t *testing.T) {
 		keyType  string
 		wantType string
 	}{
-		{"", ssh.KeyAlgoED25519},
-		{"ed25519", ssh.KeyAlgoED25519},
+		{"", ssh.KeyAlgoECDSA384},
+		{"ecdsa", ssh.KeyAlgoECDSA384},
+		{ssh.KeyAlgoECDSA384, ssh.KeyAlgoECDSA384},
 		{ssh.KeyAlgoMLDSA44Ed25519, ssh.KeyAlgoMLDSA44Ed25519},
 	} {
 		t.Run(tc.keyType, func(t *testing.T) {
@@ -808,16 +824,19 @@ func TestLoadHostKeysGenerateType(t *testing.T) {
 		})
 	}
 
-	ctx := newTestCLIContext(t, map[string]string{
-		"server-key-data":          "",
-		"server-cert":              "",
-		"server-cert-data":         "",
-		"server-key":               filepath.Join(t.TempDir(), "generated_key"),
-		"server-key-generate-mode": "notexist",
-		"server-key-generate-type": "dsa",
-	})
-	if _, err := loadHostKeys(ctx); err == nil || !strings.Contains(err.Error(), "unknown server-key-generate-type") {
-		t.Fatalf("expected unknown type error, got %v", err)
+	for _, invalid := range []string{"dsa", "ed25519", "ecdsa,ed25519"} {
+		dir := t.TempDir()
+		ctx := newTestCLIContext(t, map[string]string{
+			"server-key-dir":           dir,
+			"server-key-generate-mode": "always",
+			"server-key-generate-type": invalid,
+		})
+		if _, err := loadHostKeys(ctx); err == nil || !strings.Contains(err.Error(), "unknown server-key-generate-type") {
+			t.Fatalf("expected unknown type error for %q, got %v", invalid, err)
+		}
+		if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+			t.Fatalf("invalid type %q must not create any keys: %v, %v", invalid, entries, err)
+		}
 	}
 }
 
@@ -825,18 +844,14 @@ func TestGenerateHostKeyTypeList(t *testing.T) {
 	dir := t.TempDir()
 	flags := map[string]string{
 		"server-key-dir":           dir,
-		"server-key-generate-type": "ed25519, " + ssh.KeyAlgoMLDSA44Ed25519,
+		"server-key-generate-type": "ecdsa, " + ssh.KeyAlgoMLDSA44Ed25519,
 	}
 	signers, err := loadHostKeys(newTestCLIContext(t, flags))
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := map[string]bool{}
-	for _, signer := range signers {
-		got[signer.PublicKey().Type()] = true
-	}
-	if len(signers) != 2 || !got[ssh.KeyAlgoED25519] || !got[ssh.KeyAlgoMLDSA44Ed25519] {
-		t.Fatalf("explicit type list returned %v", got)
+	if len(signers) != 2 || signers[0].PublicKey().Type() != ssh.KeyAlgoMLDSA44Ed25519 || signers[1].PublicKey().Type() != ssh.KeyAlgoECDSA384 {
+		t.Fatalf("unexpected generated host keys: %v", signers)
 	}
 
 	flags["server-key"] = filepath.Join(dir, "explicit_key")
@@ -852,7 +867,7 @@ func TestGenerateHostKeyTypeList(t *testing.T) {
 func TestDefaultHostKeys(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "ssh")
 	ctx := newTestCLIContext(t, map[string]string{"server-key-dir": dir})
-	load := func() map[string]string {
+	load := func(ctx *cli.Context) map[string]string {
 		t.Helper()
 		signers, err := loadHostKeys(ctx)
 		if err != nil {
@@ -863,38 +878,69 @@ func TestDefaultHostKeys(t *testing.T) {
 			key := signer.PublicKey()
 			keys[key.Type()] = ssh.FingerprintSHA256(key)
 		}
-		if len(signers) != 2 || keys[ssh.KeyAlgoED25519] == "" || keys[ssh.KeyAlgoMLDSA44Ed25519] == "" {
-			t.Fatalf("unexpected default host keys: %v", keys)
-		}
 		return keys
 	}
 
-	first := load()
-	if restart := load(); !maps.Equal(first, restart) {
+	first := load(ctx)
+	if len(first) != 2 || first[ssh.KeyAlgoECDSA384] == "" || first[ssh.KeyAlgoMLDSA44Ed25519] == "" {
+		t.Fatalf("unexpected default host keys: %v", first)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "ssh_host_ed25519_key")); !os.IsNotExist(err) {
+		t.Fatalf("unexpected Ed25519 key on a fresh install: %v", err)
+	}
+	if restart := load(ctx); !maps.Equal(first, restart) {
 		t.Fatalf("restart changed host keys: %v -> %v", first, restart)
 	}
 
-	// An existing Ed25519-only installation must keep its pinned identity.
-	if err := os.Remove(filepath.Join(dir, "ssh_host_mldsa44_ed25519_key")); err != nil {
-		t.Fatal(err)
+	legacyDir := t.TempDir()
+	legacy := generateTestKey(t, legacyDir, "ssh_host_ed25519_key")
+	legacyPath := filepath.Join(legacyDir, "ssh_host_ed25519_key")
+	original := mustReadFile(t, legacyPath)
+	readOnly := newTestCLIContext(t, map[string]string{"server-key-dir": legacyDir, "server-key-generate-mode": "disable"})
+	if _, err := loadHostKeys(readOnly); err == nil || !strings.Contains(err.Error(), "no server key found") {
+		t.Fatalf("expected no default key in an Ed25519-only directory, got %v", err)
 	}
-	readOnly := newTestCLIContext(t, map[string]string{"server-key-dir": dir, "server-key-generate-mode": "disable"})
-	signers, err := loadHostKeys(readOnly)
-	if err != nil || len(signers) != 1 || ssh.FingerprintSHA256(signers[0].PublicKey()) != first[ssh.KeyAlgoED25519] {
-		t.Fatalf("disable did not load just the existing identity: %v, %v", signers, err)
+	upgraded := load(newTestCLIContext(t, map[string]string{"server-key-dir": legacyDir}))
+	if len(upgraded) != 2 || upgraded[ssh.KeyAlgoECDSA384] == "" || upgraded[ssh.KeyAlgoMLDSA44Ed25519] == "" {
+		t.Fatalf("unexpected host keys after upgrade: %v", upgraded)
 	}
-	if upgraded := load(); upgraded[ssh.KeyAlgoED25519] != first[ssh.KeyAlgoED25519] {
-		t.Fatal("adding the hybrid host key replaced the Ed25519 identity")
+	if !bytes.Equal(mustReadFile(t, legacyPath), original) {
+		t.Fatal("upgrade modified the existing Ed25519 key file")
+	}
+	always := func(dir string) map[string]string {
+		return load(newTestCLIContext(t, map[string]string{"server-key-dir": dir, "server-key-generate-mode": "always"}))
+	}
+	freshDir := t.TempDir()
+	always(freshDir)
+	if _, err := os.Stat(filepath.Join(freshDir, "ssh_host_ed25519_key")); !os.IsNotExist(err) {
+		t.Fatalf("always: unexpected Ed25519 key on a fresh install: %v", err)
+	}
+	rotated := always(legacyDir)
+	if len(rotated) != len(upgraded) {
+		t.Fatalf("always: unexpected host keys after rotation: %v", rotated)
+	}
+	for algo, before := range upgraded {
+		if after := rotated[algo]; after == "" || after == before {
+			t.Errorf("always: expected %s to rotate: %q -> %q", algo, before, after)
+		}
+	}
+	if !bytes.Equal(mustReadFile(t, legacyPath), original) {
+		t.Fatal("always: modified the existing Ed25519 key file")
+	}
+	explicit := load(newTestCLIContext(t, map[string]string{"server-key": legacyPath}))
+	if len(explicit) != 1 || explicit[ssh.KeyAlgoED25519] != ssh.FingerprintSHA256(legacy.PublicKey()) {
+		t.Fatalf("explicit Ed25519 key did not retain its fingerprint: %v", explicit)
 	}
 }
 
 func TestDefaultHostKeyAllowlist(t *testing.T) {
 	dir := t.TempDir()
-	load := func(list, key string) ([]ssh.Signer, error) {
+	load := func(list, key, mode string) ([]ssh.Signer, error) {
 		t.Helper()
 		set := flag.NewFlagSet("test", flag.ContinueOnError)
 		set.String("server-key-dir", dir, "")
 		set.String("server-key", key, "")
+		set.String("server-key-generate-mode", mode, "")
 		set.Var(cli.NewStringSlice(), "default-host-key-algos", "")
 		if err := set.Parse([]string{"--default-host-key-algos=" + list}); err != nil {
 			t.Fatal(err)
@@ -903,29 +949,39 @@ func TestDefaultHostKeyAllowlist(t *testing.T) {
 	}
 
 	// A restricted first start still provisions both identities.
-	signers, err := load(ssh.KeyAlgoMLDSA44Ed25519, "")
+	signers, err := load(ssh.KeyAlgoMLDSA44Ed25519, "", "")
 	if err != nil || len(signers) != 1 || signers[0].PublicKey().Type() != ssh.KeyAlgoMLDSA44Ed25519 {
 		t.Fatalf("hybrid-only policy: %v, %v", signers, err)
 	}
-	edKey := filepath.Join(dir, "ssh_host_ed25519_key")
-	edSigner, err := ssh.ParsePrivateKey(mustReadFile(t, edKey))
+	classicalKey := filepath.Join(dir, "ssh_host_ecdsa_p384_key")
+	classicalSigner, err := ssh.ParsePrivateKey(mustReadFile(t, classicalKey))
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct{ list, key string }{
-		{ssh.KeyAlgoED25519, ""},
-		{ssh.KeyAlgoMLDSA44Ed25519, edKey}, // explicit key overrides default policy
+		{ssh.KeyAlgoECDSA384, ""},
+		{ssh.KeyAlgoMLDSA44Ed25519, classicalKey}, // explicit key overrides default policy
 	} {
-		signers, err = load(tc.list, tc.key)
-		if err != nil || len(signers) != 1 || ssh.FingerprintSHA256(signers[0].PublicKey()) != ssh.FingerprintSHA256(edSigner.PublicKey()) {
+		signers, err = load(tc.list, tc.key, "")
+		if err != nil || len(signers) != 1 || ssh.FingerprintSHA256(signers[0].PublicKey()) != ssh.FingerprintSHA256(classicalSigner.PublicKey()) {
 			t.Fatalf("list %q, key %q: %v, %v", tc.list, tc.key, signers, err)
 		}
 	}
-	if signers, err := load(ssh.KeyAlgoED25519+","+ssh.KeyAlgoMLDSA44Ed25519, ""); err != nil || len(signers) != 2 {
+	if signers, err := load(ssh.KeyAlgoECDSA384+","+ssh.KeyAlgoMLDSA44Ed25519, "", ""); err != nil || len(signers) != 2 {
 		t.Fatalf("comma-separated policy: %v, %v", signers, err)
 	}
+	if _, err := load(ssh.KeyAlgoED25519, "", "always"); err == nil || !strings.Contains(err.Error(), "no available host key") {
+		t.Fatalf("expected no available Ed25519 key, got %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ed25519HostKeyFile)); !os.IsNotExist(err) {
+		t.Fatalf("Ed25519-only policy created a key: %v", err)
+	}
+	pinned := generateTestKey(t, dir, ed25519HostKeyFile)
+	if signers, err := load(ssh.KeyAlgoED25519, "", "always"); err != nil || len(signers) != 1 || ssh.FingerprintSHA256(signers[0].PublicKey()) != ssh.FingerprintSHA256(pinned.PublicKey()) {
+		t.Fatalf("Ed25519-only policy did not reuse the existing key: %v, %v", signers, err)
+	}
 	for _, invalid := range []string{"", ssh.KeyAlgoED25519 + ",typo"} {
-		if _, err := load(invalid, ""); err == nil {
+		if _, err := load(invalid, "", ""); err == nil {
 			t.Errorf("accepted invalid default-host-key-algos %q", invalid)
 		}
 	}
