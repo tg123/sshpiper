@@ -40,7 +40,9 @@ sshpiperd yaml --config /path/to/sshpiperd.yaml
 
 ### Password authentication
 
-When no alternative authentication methods are provided (_`from.authorized_keys` or `from.trusted_ca_user_keys`_), `sshpiperd` will prompt the downstream client for a password to authenticate.
+With no downstream authorized keys or trusted user CA and no upstream private key, `sshpiperd` forwards the client's password unchanged. The upstream SSH server verifies it.
+
+If `to.private_key` or `to.private_key_data` is set, each `from` entry must authenticate the client with authorized keys or a trusted user CA. Explicitly empty key or CA fields do not enable password passthrough.
 
 ```yaml
 # yaml-language-server: $schema=https://raw.githubusercontent.com/tg123/sshpiper/master/plugin/yaml/schema.json
