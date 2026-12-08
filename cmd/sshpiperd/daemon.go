@@ -74,7 +74,7 @@ func generateSshKey(keyfile, keyType string, overwrite bool) error {
 	case ssh.KeyAlgoECDSA384:
 		privateKey, err = ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	case ssh.KeyAlgoMLDSA44Ed25519:
-		privateKey, err = ssh.GenerateMLDSA44Ed25519Key(rand.Reader)
+		privateKey, err = ssh.GenerateCompositeKey(keyType)
 	default:
 		return fmt.Errorf("unknown server-key-generate-type %v", keyType)
 	}

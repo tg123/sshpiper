@@ -160,9 +160,8 @@ func (p *SkelPlugin) PublicKeyCallback(conn libplugin.ConnMetadata, publicKey []
 	pubKey, err := ssh.ParsePublicKey(publicKey)
 	if err != nil {
 		// sshpiperd may accept key types that golang.org/x/crypto does not
-		// implement yet, e.g. ssh-mldsa44-ed25519, after verifying the
-		// client's signature itself. Such keys can still be matched by their
-		// raw encoding, but certificates cannot be validated here.
+		// implement yet, after verifying the client's signature itself.
+		// We can match their raw encoding, but cannot validate certificates.
 		if keyType, ok := wireKeyType(publicKey); !ok || strings.Contains(keyType, "-cert") {
 			return nil, err
 		}
@@ -284,10 +283,8 @@ func (p *SkelPlugin) createUpstream(conn libplugin.ConnMetadata, to SkelPipeTo, 
 
 // authorizedKeysContain reports whether publicKey, in SSH wire format, is
 // listed in authorizedKeys. Lines whose key type golang.org/x/crypto cannot
-// parse, such as ssh-mldsa44-ed25519, are compared by their raw encoding, and
-// malformed lines are skipped like OpenSSH does. Such lines are also skipped
-// when they carry options (from=, command=, restrict, ...), since they cannot
-// be enforced here.
+// parse are compared by their raw encoding. Malformed lines and unknown keys
+// with options (from=, command=, restrict, ...) are skipped.
 func authorizedKeysContain(authorizedKeys, publicKey []byte) bool {
 	for _, line := range bytes.Split(authorizedKeys, []byte("\n")) {
 		line = bytes.TrimSpace(line)
@@ -295,7 +292,12 @@ func authorizedKeysContain(authorizedKeys, publicKey []byte) bool {
 			continue
 		}
 
-		if key, _, _, _, err := ssh.ParseAuthorizedKey(line); err == nil {
+		if key, _, options, _, err := ssh.ParseAuthorizedKey(line); err == nil {
+			// Keep refusing restricted ML-DSA entries now that x/crypto
+			// recognizes them. Skel cannot enforce their options.
+			if len(options) != 0 && strings.HasPrefix(key.Type(), "ssh-mldsa") {
+				continue
+			}
 			if subtle.ConstantTimeCompare(key.Marshal(), publicKey) == 1 {
 				return true
 			}
