@@ -1,20 +1,17 @@
-# sshpiper 🖇
+# sshpiper
+![logo](cmd/sshpiperd-webadmin/internal/httpapi/web/assets/logo.png)
 
 [![E2E](https://github.com/tg123/sshpiper/actions/workflows/e2e.yml/badge.svg)](https://github.com/tg123/sshpiper/actions/workflows/e2e.yml)
-[![Go Report Card](https://goreportcard.com/badge/github.com/tg123/sshpiper)](https://goreportcard.com/report/github.com/tg123/sshpiper)
 [![Docker Image](https://img.shields.io/docker/pulls/farmer1992/sshpiperd.svg)](https://hub.docker.com/r/farmer1992/sshpiperd)
 
-`sshpiper` is the reverse proxy for sshd. all protocols, including ssh, scp, port forwarding, running on top of ssh are supported. 
+`sshpiper` is a reverse proxy for SSH. Clients connect to one SSH endpoint;
+plugins choose the destination server and how to authenticate to it. SSH shells,
+SCP, and port forwarding work with an ordinary SSH client.
 
-*Note:* this is `v1` version, checkout legacy `v0` [here](https://github.com/tg123/sshpiper/tree/v0)
+## Overview and Terminology
 
-### Overview and Terminology
-
- * `downstream`: the client side, typically an ssh client.
- * `upstream`: the server side, typically an ssh server.
- * `plugin`: handles the routing from `downstream` to `upstream`. The `plugin` is also responsible for mapping authentication methods to the upstream server. For example, the downstream may use password authentication, but the upstream server may receive public key authentication mapped by `sshpiper`.
- * `additional challenge`: some `plugins` will not only perform routing but also add additional challenges to SSH authentication for the `upstream` server. For example, the `downstream` may be asked for two-factor authentication provided by the `plugin`.
-
+For example, a plugin can route Bob and Alice to different servers based on
+the username each sends to the same proxy:
 
 ```
 +---------+                      +------------------+          +-----------------+
@@ -22,7 +19,7 @@
 |   Bob   +----ssh -l bob----+   |   sshpiper    +------------->   Bob' machine  |
 |         |                  |   |               |  |          |                 |
 +---------+                  |   |               |  |          +-----------------+
-                             +---> pipe-by-name--+  |                             
+                             +---> pipe-by-name--+  |
 +---------+                  |   |               |  |          +-----------------+
 |         |                  |   |               |  |          |                 |
 |  Alice  +----ssh -l alice--+   |               +------------->  Alice' machine |
@@ -30,273 +27,153 @@
 +---------+                      +------------------+          +-----------------+
 
 
- downstream                         sshpiper                        upstream                     
+ downstream                         sshpiper                        upstream
 
 ```
+
+- **Downstream:** The client that connects to `sshpiperd`.
+- **Upstream:** The SSH server that `sshpiperd` connects to on the client's behalf.
+- **Plugin:** A program that can select the upstream and decide how to authenticate to it. For example, a client can log in with a password while the proxy uses a key for the upstream connection.
+- **Additional challenge:** An extra authentication step a plugin requires before allowing the connection to proceed, such as prompting for a second factor.
 
 ## Quick start
 
-### Build
+This local demo uses Docker Compose and an SSH client. It runs `sshpiperd` and
+an OpenSSH server in separate containers. Only the proxy is published to your
+machine, on `127.0.0.1:2222`.
 
-```
+```sh
 git clone https://github.com/tg123/sshpiper
-cd sshpiper
-
-mkdir out
-go build -tags full -o out ./...
-(cd cmd/sshpiperd && go build -o ../../out/ .)
+cd sshpiper/examples/username-routing
+docker compose run --build --rm -p 127.0.0.1:2222:2222 sshpiper
 ```
 
-### Native Windows and macOS E2E tests
+In another terminal, connect through the proxy and enter the demo password `pass`:
 
-On Windows, run from the repository root in PowerShell with Windows Go and Docker Compose
-installed in the default WSL2 distribution (with its Docker daemon running):
-
-```powershell
-.\e2e\windows\run.ps1
+```sh
+ssh -p 2222 -l 'sshd:2222+demo' 127.0.0.1 whoami
 ```
 
-On macOS, use native Go and a running Docker daemon with Compose (for example,
-Docker Desktop or Colima), then run from the repository root:
+The expected output is `demo`. The [`username-router`](plugin/username-router/)
+plugin splits `sshd:2222+demo` into the upstream address (`sshd:2222`) and the
+login name (`demo`). The upstream checks the password and runs `whoami`.
 
-```bash
-bash e2e/macos/run.sh
-```
+To stop the demo, press Ctrl+C in the Compose terminal, then run `docker compose down`
+there. For more runnable setups, see [examples/](examples/), including
+[Git over SSH with Lua](examples/lua-publickey-git-routing/) and
+[reverse tunnels](examples/revtunnel/).
 
-Both runners use the shared `e2e/native` suite. It reads `.goreleaser.yaml` to
-build every plugin shipped for the current OS and fails if any release plugin
-lacks a native E2E scenario. The daemon and plugins run from paths containing
-spaces. Windows and macOS currently ship the same eight plugins:
+## Session administration and recording
 
-| Plugin | Native E2E behavior |
+> [!WARNING]
+> The web dashboard and its HTTP API have no built-in authentication. Anyone
+> who can reach them can watch terminal output and terminate sessions. Before
+> using the dashboard, put it behind a reverse proxy that authenticates
+> operators, and block direct access to the dashboard port.
+
+**Live sessions.** The optional admin gRPC API lets operators list sessions,
+watch terminal output, and terminate connections. It is off by default. To
+enable it, set `--admin-grpc-port` and supply `--admin-grpc-tls-cert` and
+`--admin-grpc-tls-key`. Add `--admin-grpc-tls-cacert` to require client
+certificates (recommended for production). These settings protect the gRPC
+connection, not the dashboard's HTTP endpoint. See the [admin console example](examples/webadmin/)
+for the `sshpiperd-webadmin` browser dashboard and the `sshpiperd-admin` CLI.
+
+**Recordings.** Set `--screen-recording-dir` to a directory writable by the
+daemon. Select the format with `--screen-recording-format`:
+
+| Format | Replay a session |
 | --- | --- |
-| `fixed` | Password rejection, binary stdin/stdout, stderr, exit status, reconnects |
-| `workingdir` | Directory-based username remapping and rejection of missing users |
-| `yaml` | Regex username remapping and rejection of unmatched users |
-| `username-router` | Target/port and upstream user parsed from the downstream username; malformed username rejection |
-| `lua` | Script-based routing, username remapping, and rejection |
-| `failtoban` | Chaining with `fixed`, banning after failed authentication, and loopback allowlisting |
-| `metrics` | Chaining with `fixed`, HTTP connection gauge lifecycle, authentication and pipe-creation error counters |
-| `revtunnel` | Public-key registration, password-authenticated reverse forwarding, native file session store, and revocation |
-
-On Windows, the suite also checks plugin termination when the daemon is forcibly
-killed, using a helper that deliberately survives stdio closure. File-based
-routing tests use `--no-check-perm` only on Windows, whose mode bits cannot express
-Unix owner-only permissions; macOS keeps permission checks enabled. Docker and
-Kubernetes plugins are Linux-only in the release config; `simplemath` is not shipped.
-On macOS, a pipe-watching supervisor terminates each daemon's process group,
-including its plugins, even if the parent test process times out or is interrupted.
-
-The upstream is the real OpenSSH `host-password`
-service from `e2e/docker-compose.yml`, with `e2e/docker-compose.native.yml`
-publishing an ephemeral loopback port. Each runner starts an isolated Compose
-project (through WSL2 on Windows), runs native `go test`, and collects logs and
-removes the containers and volumes even on failure. Only the upstream SSH server
-runs in Docker; the Go runner, daemon, and plugins stay native to the host OS.
-
-The E2E workflow provisions WSL2 and Docker on `windows-latest` and Colima on
-`macos-15-intel`, alongside the existing Linux Docker Compose suite. The macOS
-job uses Intel because hosted Apple Silicon runners do not support the nested
-virtualization Colima needs; native macOS arm64 is not exercised in CI.
-To run Go tests directly against an already-started Compose `host-password` service, set
-`SSHPIPERD_E2E_UPSTREAM` to its published `host:port`, then run
-`go test -v -count=1 -tags e2e -timeout 10m ./e2e/native`.
-
-## Default server host keys
-
-On first start, `sshpiperd` generates an ECDSA P-384 host key
-(`ssh_host_ecdsa_p384_key`) and a hybrid host key (`ssh_host_mldsa44_ed25519_key`)
-in `/etc/ssh` (override with `--server-key-dir`). The curve-specific filename
-avoids overwriting OpenSSH's `ssh_host_ecdsa_key`, which may use a different curve.
-Persist the directory across container replacements. For a read-only directory,
-use `--server-key-generate-mode disable`.
-
-On upgrade, an existing `ssh_host_ed25519_key` is left untouched but is not
-offered by default. If clients have pinned that key, set
-`--default-host-key-algos=ssh-mldsa44-ed25519,ecdsa-sha2-nistp384,ssh-ed25519`
-to keep offering it alongside the defaults, or use `--server-key` with its path
-to offer only that identity.
-
-Both default keys are offered on the same port. Older clients such as OpenSSH 8.0
-can use P-384; OpenSSH 10.6 can prefer the hybrid signature with
-`HostKeyAlgorithms ^ssh-mldsa44-ed25519` in its client configuration. Client
-preference determines the host signature, independently of the key exchange:
-stock OpenSSH 10.6 already prefers hybrid `mlkem768x25519-sha256` key exchange.
-
-Use `--server-key-generate-type` or `SSHPIPERD_SERVER_KEY_GENERATE_TYPE` to select
-which keys to generate: `ecdsa` (P-384) and `ssh-mldsa44-ed25519` are supported.
-If an older generation setting includes plain `ed25519`, unset it to use the
-default pair and opt in as shown above to keep serving the existing key.
-A single explicit `--server-key` file takes one type; if generation is enabled
-and no type is specified, it defaults to ECDSA P-384.
-
-Use `--default-host-key-algos` or `SSHPIPERD_DEFAULT_HOST_KEY_ALGOS` to limit
-which managed keys are offered. For example, `ecdsa-sha2-nistp384` offers only
-P-384, and `ssh-mldsa44-ed25519` requires the hybrid signature. Allowing
-`ssh-ed25519` only loads an existing key; it never creates or rotates one.
-This policy does not affect explicit key files, inline keys, certificates, or
-user authentication.
-
-## Run simple demo
-
-### start dummy sshd server
-
-```
-docker run -d -e USER_NAME=user -e USER_PASSWORD=pass -e PASSWORD_ACCESS=true -p 127.0.0.1:5522:2222 lscr.io/linuxserver/openssh-server
-```
-
-### start `sshpiperd` with `fixed` plugin targeting the dummy sshd server
-
-```
-./out/sshpiperd -i /tmp/sshpiperkey --server-key-generate-mode notexist --log-level=trace ./out/fixed --target 127.0.0.1:5522
-```
-
-### test ssh connection (password: `pass`)
-
-```
-ssh 127.0.0.1 -l user -p 2222
-```
-
-### ➕ math before login? 
-
-Here illustrates the example of `additional challenge` before the `fixed` plugin.
-
-```
-./out/sshpiperd -i /tmp/sshpiperkey --server-key-generate-mode notexist --log-level=trace ./out/simplemath -- ./out/fixed --target 127.0.0.1:5522
-```
-
-## More examples
-
-For Docker Compose demos (including username routing and Lua publickey git routing), see [examples/](examples/).
-
-## Admin UI (`sshpiperd-webadmin`)
-
-`sshpiperd` can optionally expose a small **admin gRPC API** that lets external
-tools list live SSH sessions, view their terminal output in real time, and
-kill them. This API is **off by default** and is enabled by passing a non-zero
-`--admin-grpc-port`. By default the API requires TLS, so a server cert/key
-must be supplied:
-
-```
-./out/sshpiperd --admin-grpc-port 8222 \
-  --admin-grpc-tls-cert server.crt \
-  --admin-grpc-tls-key server.key \
-  ... <plugin> ...
-```
-
-For mutual TLS (recommended for production), also pass
-`--admin-grpc-tls-cacert ca.crt` so clients must present a certificate
-signed by `ca.crt`. To opt out of TLS entirely on a trusted network, pass
-`--admin-grpc-insecure`.
-
-A separate binary, `sshpiperd-webadmin`, aggregates one or more sshpiperd admin
-endpoints and serves a browser dashboard plus a JSON HTTP API:
-
-```
-./out/sshpiperd-webadmin \
-  --sshpiperd 127.0.0.1:8222 \
-  --sshpiperd piper-2.internal:8222 \
-  --tls-cacert ca.crt --tls-cert client.crt --tls-key client.key \
-  -l 127.0.0.1 -p 8080
-```
-
-Then open <http://127.0.0.1:8080>. Endpoints can also be supplied via the
-`SSHPIPERD_WEBADMIN_ENDPOINTS` env var (comma-separated). Pass
-`--insecure` on the webadmin side when sshpiperd is started with
-`--admin-grpc-insecure`. The same client library (`libadmin/`) is structured
-so a future CLI tool (`sshpiperd-admin`) can reuse the discovery +
-aggregator code.
+| [`asciicast`](https://docs.asciinema.org/manual/asciicast/v2/) | Run `asciinema play` on the session's `.cast` file. |
+| [`typescript`](https://linux.die.net/man/1/scriptreplay) | Run `scriptreplay -t <session>.timing <session>.typescript` with the matching timing and transcript files. |
 
 ## Plugins
 
-### icons
+| In-tree plugin | What it does |
+| --- | --- |
+| [`fixed`](plugin/fixed/) | Forward password logins to one SSH server. |
+| [`username-router`](plugin/username-router/) | Let the client select a destination with `target+username`. |
+| [`workingdir`](plugin/workingdir/) | Configure a route per user with files in a directory tree. |
+| [`yaml`](plugin/yaml/) | Define routes and authentication rules in YAML. |
+| [`lua`](plugin/lua/) | Script routing decisions and authentication challenges in Lua. |
+| [`docker`](plugin/docker/) | Route to Docker containers. |
+| [`kubernetes`](plugin/kubernetes/) | Manage routes with Kubernetes custom resources. |
+| [`revtunnel`](plugin/revtunnel/) | Register a reverse SSH tunnel and connect through it by ID. |
+| [`failtoban`](plugin/failtoban/) | Ban IP addresses after failed login attempts. |
+| [`metrics`](plugin/metrics/) | Export Prometheus metrics for connections and authentication errors. |
+| [`simplemath`](plugin/simplemath/) | Try a keyboard-interactive challenge before routing (demo only). |
 
- * 🔀: routing plugin
- * 🔒: additional challenge plugin
- * 📈: metrics plugin
+**External plugins:** [Azure device code](https://github.com/tg123/sshpiper-plugins/tree/main/azdevicecode),
+[GitHub account login](https://github.com/tg123/sshpiper-gh),
+[REST authentication](https://github.com/11notes/docker-sshpiper) by [@11notes](https://github.com/11notes),
+and [OpenPubkey](https://github.com/tg123/sshpiper-openpubkey) are maintained outside this repository.
 
-Plugin list
+## Write your own plugin
 
- * [workingdir](plugin/workingdir/) 🔀: `/home`-like directory to managed upstreams routing by sshpiperd.
- * [yaml](plugin/yaml/) 🔀: config routing with a single yaml file.
- * [lua](plugin/lua/) 🔀🔒: scriptable plugin for custom routing and auth challenges.
- * [docker](plugin/docker/) 🔀: pipe into docker containers.
- * [kubernetes](plugin/kubernetes/) 🔀: manage pipes via Kubernetes CRD.
- * [azdevicecode](https://github.com/tg123/sshpiper-plugins/tree/main/azdevicecode) 🔒: ask user to enter [azure device code](https://docs.microsoft.com/en-us/azure/active-directory/develop/v2-oauth2-device-code) before login
- * [fixed](plugin/fixed/) 🔀: fixed targeting the dummy sshd server
- * [username-router](plugin/username-router/) 🔀: route based on username, the username format is `target+username`, where `target` is the target host and `username` is the username to use for that target.
- * [simplemath](plugin/simplemath/) 🔒: ask for very simple math question before login, demo purpose
- * [githubapp](https://github.com/tg123/sshpiper-gh) 🔀: login ssh with your github account
- * [restful](https://github.com/11notes/docker-sshpiper) by [@11notes](https://github.com/11notes) 🔀🔒: The rest plugin for sshpiperd is a simple plugin that allows you to use a restful backend for authentication and challenge.
- * [failtoban](plugin/failtoban/) 🔒: ban ip after failed login attempts
- * [openpubkey](https://github.com/tg123/sshpiper-openpubkey)🔀🔒: integrate with [openpubkey](https://github.com/openpubkey/openpubkey)
- * [metrics](plugin/metrics/) 📈: serve prometheus metrics on open connections and auth errors
+A plugin is a separate executable. `sshpiperd` starts it and calls it over gRPC
+on stdin/stdout, so you can change routing without rebuilding the daemon.
+The [Go SDK](libplugin/) handles the transport; the
+[protocol definition](libplugin/plugin.proto) lists the available callbacks.
 
-## Screen recording
+1. **Copy a working plugin.** From the repository root, run
+   `cp -R plugin/fixed plugin/myplugin`. In the copied `main.go`, change the
+   template's `Name` to `myplugin`. The [original `fixed` plugin](plugin/fixed/main.go)
+   shows how `CreateAndRunPluginTemplate` reads a `--target` flag and registers
+   a `PasswordCallback` in `CreateConfig`.
+2. **Choose the upstream.** In the callback, use `conn.User()` to select a
+   route. Return a `libplugin.Upstream` with its `Uri` (for example,
+   `tcp://build.internal:22`) and `Auth`, or return an error to reject the
+   login. `fixed` uses `libplugin.CreatePasswordAuth(password)` to forward the
+   password. It does **not** verify the upstream host key; for a real deployment,
+   supply trusted OpenSSH `known_hosts` contents in `Upstream.KnownHostsData`.
+3. **Build and run it.** With Go installed, run the commands below from the
+   repository root. Replace `build.internal:22` with your SSH server:
 
-### asciicast
+   ```sh
+   mkdir -p out/hostkeys
+   go build -tags full -o ./out/myplugin ./plugin/myplugin
+   (cd cmd/sshpiperd && go build -o ../../out/sshpiperd .)
+   ./out/sshpiperd --address 127.0.0.1 --server-key-dir ./out/hostkeys \
+     ./out/myplugin --target build.internal:22
+   ```
 
-recording the screen in `asciicast` format <https://docs.asciinema.org/manual/asciicast/v2/>
+Connect with `ssh -p 2222 your-user@127.0.0.1`. Daemon flags go **before** the
+plugin path; plugin flags go **after** it. To chain plugins, separate their
+commands with `--`. For example, [`simplemath`](plugin/simplemath/main.go) asks
+a question, then returns `CreateNextPluginAuth` to pass control to a routing
+plugin.
 
-To use it, start sshpiperd with `--screen-recording-format asciicast` and `--screen-recording-dir /path/to/recordingdir`
+### Build from source
 
-    Example:
+The plugins and admin tools live in the root Go module; the daemon has its own
+module. If you want the browser dashboard, [build its frontend](cmd/sshpiperd-webadmin/internal/httpapi/web/#building)
+first so the assets are embedded in the binary. Then build both Go modules
+from the repository root:
 
-    ```
-    ssh user_name@
-    ... do some commands
-    exit
+```sh
+mkdir -p out
+go build -tags full -o ./out/ ./...
+(cd cmd/sshpiperd && go build -o ../../out/ .)
+```
 
-    asciinema play /path/to/recordingdir/<conn_guid>/shell-channel-0.cast
+## Public key authentication (private key remapping)
 
-    ```
-
-### typescript
-
-recording the screen in `typescript` format (not the lang). The format is compatible with [scriptreplay(1)](https://linux.die.net/man/1/scriptreplay)
-
-
-To use it, start sshpiperd with `--screen-recording-format typescript` and `--screen-recording-dir /path/to/recordingdir`
-
-    Example:
-
-    ```
-    ssh user_name@127.0.0.1 -p 2222
-    ... do some commands
-    exit
-
-
-    $ cd /path/to/recordingdir/<conn_guid>
-    $ ls *.timing *.typescript
-    1472847798.timing 1472847798.typescript
-
-    $ scriptreplay -t 1472847798.timing 1472847798.typescript # will replay the ssh session
-    ```
-
-
-## Public key authentication when using sshpiper (Private key remapping)
-
-During SSH publickey auth, [RFC 4252 Section 7](http://tools.ietf.org/html/rfc4252#section-7),
-ssh client sign `session_id` and some other data using private key into a signature `sig`.
-This is for server to verify that the connection is from the client not `the man in the middle`.
-
-However, sshpiper actually holds two ssh connection, and it is doing what `the man in the middle` does.
-the two ssh connections' `session_id` will never be the same, because they are hash of the shared secret. [RFC 4253 Section 7.2](http://tools.ietf.org/html/rfc4253#section-7).
-
-
-To support publickey auth, `sshpiper` routing plugin must provide a new private key for the `upstream` to sign the `session_id`. This new private key is called `mapping key`.
-
-How this work
+An SSH client [signs its session ID](https://www.rfc-editor.org/rfc/rfc4252#section-7)
+to prove it holds its private key. The proxy opens a [separate SSH session](https://www.rfc-editor.org/rfc/rfc4253#section-7.2)
+to the upstream, so it cannot reuse the client's signature. Instead, the routing
+plugin verifies the downstream public key and supplies a **mapping key** to
+authenticate to the upstream. Authorize the mapping key's public key on the
+upstream server; the client's private key stays on the client.
 
 ```
-+------------+        +------------------------+                       
-|            |        |                        |                       
-|   client   |        |   sshpiper             |                       
-|   PK_X     +-------->      |                 |                       
-|            |        |      v                 |                       
-|            |        |   Check Permission     |                       
-+------------+        |      |                 |                       
-                      |      |                 |                       
++------------+        +------------------------+
+|            |        |                        |
+|   client   |        |   sshpiper             |
+|   PK_X     +-------->      |                 |
+|            |        |      v                 |
+|            |        |   Check Permission     |
++------------+        |      |                 |
+                      |      |                 |
                       |      |                 |     +----------------+
                       |      v                 |     |                |
                       |   sign again           |     |   server       |
@@ -306,25 +183,9 @@ How this work
                       +------------------------+     +----------------+
 ```
 
-## Ports to other platforms
+## Project links
 
- * [sshpiper on OpenWrt](https://github.com/ihidchaos/sshpiper-openwrt) by [@ihidchaos](https://github.com/ihidchaos)
-
-## Migrating from `v0`
-
-### What's the major change in `v1`
- 
- * low level sshpiper api is fully redesigned to support more routing protocols.
- * plugins system totally redesigned to be more flexible and extensible.
-   * plugins are now separated from main process and no longer a single big binary, this allow user to write their own plugins without touching `sshpiperd` code.
- * `grpc` is first class now, the plugins are built on top of it
-
-For plugins already in `v1`, you need change params to new params. However, not all plugins are migrated to `v1` yet, they are being migrated gradually. you can still use the old plugins in [`v0` branch](https://github.com/tg123/sshpiper/tree/v0)
-
-
-## Contributing
-
-see [CONTRIBUTING.md](CONTRIBUTING.md)
-
-## License
-MIT
+- [Contributing and development setup](CONTRIBUTING.md)
+- [OpenWrt port](https://github.com/ihidchaos/sshpiper-openwrt) by [@ihidchaos](https://github.com/ihidchaos)
+- [Legacy v0 branch](https://github.com/tg123/sshpiper/tree/v0): v1 uses separate gRPC plugin executables. Check each plugin's options when migrating.
+- [MIT license](LICENSE)
