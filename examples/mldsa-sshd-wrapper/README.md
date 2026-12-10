@@ -20,9 +20,8 @@ file, then logs in to `sshd` as the same user with a wrapper-owned Ed25519
 mapping key. Enrolling a user adds the mapping key to their `authorized_keys`,
 restricted with `from="127.0.0.1,::1"` so it only works through the wrapper.
 
-The wrapper's file is a key allowlist: each listed key grants access without
-`from=`, `command=`, or other OpenSSH restrictions. Keep restricted keys in
-sshd's `authorized_keys`, which the wrapper does not use for client authentication.
+Keep restricted keys in sshd's `authorized_keys`, which the wrapper does not
+use for client authentication.
 When upgrading, re-enroll only the client keys intended for unrestricted
 wrapper access and restart the wrapper.
 
