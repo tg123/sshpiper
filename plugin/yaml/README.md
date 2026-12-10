@@ -28,6 +28,7 @@ sshpiperd yaml --config /path/to/sshpiperd.yaml
 ```
 --config value   path to yaml config file [$SSHPIPERD_YAML_CONFIG]
 --no-check-perm  disable 0400 checking (default: false) [$SSHPIPERD_YAML_NOCHECKPERM]
+--plain-authorized-keys  only match authorized_keys entries without options (default: false) [$SSHPIPERD_YAML_PLAIN_AUTHORIZED_KEYS]
 ```
 
 **NOTE:** If you use this plugin with Docker Compose and a data volume where the ownership is root, you'll need to correct that ownership UID to `1000` to match the container user. Alternatively [run the container user as `root`](https://github.com/tg123/sshpiper/issues/562).

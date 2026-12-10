@@ -15,6 +15,9 @@ import (
 
 type SkelPlugin struct {
 	listPipe func(libplugin.ConnMetadata) ([]SkelPipe, error)
+
+	// PlainAuthorizedKeys skips entries with options when matching a client key.
+	PlainAuthorizedKeys bool
 }
 
 func NewSkelPlugin(listPipe func(libplugin.ConnMetadata) ([]SkelPipe, error)) *SkelPlugin {
@@ -215,7 +218,7 @@ func (p *SkelPlugin) PublicKeyCallback(conn libplugin.ConnMetadata, publicKey []
 				return false, err
 			}
 
-			verified = authorizedKeysContain(authorizedKeys, publicKey)
+			verified = authorizedKeysContain(authorizedKeys, publicKey, p.PlainAuthorizedKeys)
 		}
 
 		return verified, nil
@@ -285,15 +288,15 @@ func (p *SkelPlugin) createUpstream(conn libplugin.ConnMetadata, to SkelPipeTo, 
 // listed in authorizedKeys. Lines whose key type golang.org/x/crypto cannot
 // parse are compared by their raw encoding. Malformed lines and unknown keys
 // with options (from=, command=, restrict, ...) are skipped.
-func authorizedKeysContain(authorizedKeys, publicKey []byte) bool {
+func authorizedKeysContain(authorizedKeys, publicKey []byte, plainOnly bool) bool {
 	for _, line := range bytes.Split(authorizedKeys, []byte("\n")) {
 		line = bytes.TrimSpace(line)
 		if len(line) == 0 || line[0] == '#' {
 			continue
 		}
 
-		if key, _, _, _, err := ssh.ParseAuthorizedKey(line); err == nil {
-			if subtle.ConstantTimeCompare(key.Marshal(), publicKey) == 1 {
+		if key, _, options, _, err := ssh.ParseAuthorizedKey(line); err == nil {
+			if (!plainOnly || len(options) == 0) && subtle.ConstantTimeCompare(key.Marshal(), publicKey) == 1 {
 				return true
 			}
 			continue

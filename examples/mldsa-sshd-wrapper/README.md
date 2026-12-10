@@ -14,16 +14,11 @@ from OpenSSH 10.6, and clients only see:
 
 ## How it works
 
-Each user lists their `ssh-mldsa44-ed25519` client keys in
-`~/.ssh/authorized_keys.sshpiper`. `sshpiperd` verifies the client's key against that
+Each user lists their `ssh-mldsa44-ed25519` client keys on plain lines in
+`~/.ssh/authorized_keys`. `sshpiperd` verifies the client's key against that
 file, then logs in to `sshd` as the same user with a wrapper-owned Ed25519
 mapping key. Enrolling a user adds the mapping key to their `authorized_keys`,
 restricted with `from="127.0.0.1,::1"` so it only works through the wrapper.
-
-Keep restricted keys in sshd's `authorized_keys`, which the wrapper does not
-use for client authentication.
-When upgrading, re-enroll only the client keys intended for unrestricted
-wrapper access and restart the wrapper.
 
 ## Try it with Docker
 
@@ -94,7 +89,7 @@ user by pasting the line they sent after their name:
 
 `enroll alice` alone only adds the mapping key; a `.pub` file path or `-` (read
 from stdin) also work in place of the key line. Users can append further
-`ssh-mldsa44-ed25519` keys to their own `~/.ssh/authorized_keys.sshpiper` at any time.
+`ssh-mldsa44-ed25519` keys to their own `~/.ssh/authorized_keys` at any time.
 
 Start the wrapper, and restart it after enrolling new users:
 
@@ -122,7 +117,7 @@ The mapping key's `from=` restriction still matches because the front reaches
 | `SSHD_HOST` | `127.0.0.1` | address of the wrapped sshd, IPv6 without brackets |
 | `SSHD_PORT` | `22` | port of the wrapped sshd |
 | `SSHD_HOSTKEYS` | `/etc/ssh/ssh_host_*_key.pub` | sshd host public keys to pin |
-| `AUTHORIZED_KEYS` | `.ssh/authorized_keys` | sshd's mapping-key file, relative to each home directory; wrapper clients use the same path with `.sshpiper` appended |
+| `AUTHORIZED_KEYS` | `.ssh/authorized_keys` | shared authorized keys file, relative to each home directory |
 | `MAPPING_KEY_FROM` | `127.0.0.1,::1` | `from=` restriction for the mapping key; empty disables it |
 | `USERS` | `getent passwd` | `name:home` lines to use instead of the passwd database |
 | `STATE_DIR` | `/etc/sshpiperd/mldsa-wrapper` | host key, mapping key, plugin config and pinned `known_hosts` |

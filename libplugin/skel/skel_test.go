@@ -714,8 +714,12 @@ func TestAuthorizedKeysContainMLDSA(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !authorizedKeysContain(ssh.MarshalAuthorizedKey(pub), pub.Marshal()) {
+	line := ssh.MarshalAuthorizedKey(pub)
+	if !authorizedKeysContain(line, pub.Marshal(), true) {
 		t.Fatal("rejected an unrestricted ML-DSA key")
+	}
+	if authorizedKeysContain(append([]byte("restrict "), line...), pub.Marshal(), true) {
+		t.Fatal("matched an entry with options in plain-key mode")
 	}
 }
 
@@ -757,7 +761,7 @@ func TestAuthorizedKeysContainUnknownKeyTypeLineParsing(t *testing.T) {
 		{"known type with options", `from="127.0.0.1",command="echo a b" ` + string(ssh.MarshalAuthorizedKey(rsaPub)), rsaPub.Marshal(), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := authorizedKeysContain([]byte(tc.authorized), tc.key); got != tc.want {
+			if got := authorizedKeysContain([]byte(tc.authorized), tc.key, false); got != tc.want {
 				t.Fatalf("authorizedKeysContain() = %v, want %v", got, tc.want)
 			}
 		})
