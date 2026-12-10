@@ -6,12 +6,12 @@
 #
 #   wrap-sshd.sh enroll <user> [ssh-mldsa44-ed25519 AAAA... [comment]]
 #       Add the sshpiper mapping key to ~user/.ssh/authorized_keys so sshd
-#       accepts logins forwarded by sshpiperd, and optionally the user's
-#       ssh-mldsa44-ed25519 client key, pasted as one line (a .pub file path
-#       or - for stdin also work). Restart the wrapper after enrolling a new user.
+#       accepts logins forwarded by sshpiperd. An optional client key goes in
+#       authorized_keys.sshpiper (paste a line, give a .pub path or use - for
+#       stdin). Restart the wrapper after enrolling a new user.
 #   wrap-sshd.sh [run]
 #       Serve enrolled users. Clients log in with an ssh-mldsa44-ed25519 key
-#       listed in their ~/.ssh/authorized_keys (sshd itself ignores it).
+#       listed in their ~/.ssh/authorized_keys.sshpiper.
 #
 # Every setting can be overridden through the environment, see README.md.
 set -eu
@@ -65,12 +65,12 @@ IFS= read -r mapping_line
 IFS= read -r client_id
 IFS= read -r client_line
 
-# append_line LINE keeps LINE on its own line.
+# append_line FILE LINE keeps LINE on its own line.
 append_line() {
-	if [ -s "$keys" ] && [ -n "$(tail -c 1 "$keys")" ]; then
-		echo >>"$keys"
+	if [ -s "$1" ] && [ -n "$(tail -c 1 "$1")" ]; then
+		echo >>"$1"
 	fi
-	printf "%s\n" "$1" >>"$keys"
+	printf "%s\n" "$2" >>"$1"
 }
 
 mkdir -p "$(dirname "$keys")"
@@ -78,11 +78,12 @@ if [ ! -f "$keys" ]; then
 	: >>"$keys"
 fi
 if ! grep -qF "$mapping_id" "$keys"; then
-	append_line "$mapping_line"
+	append_line "$keys" "$mapping_line"
 	echo mapping
 fi
-if [ -n "$client_line" ] && ! grep -qF "$client_id" "$keys"; then
-	append_line "$client_line"
+: >>"$keys.sshpiper"
+if [ -n "$client_line" ] && ! grep -qF "$client_id" "$keys.sshpiper"; then
+	append_line "$keys.sshpiper" "$client_line"
 fi'
 
 # as_user USER SCRIPT runs SCRIPT with sh as USER.
@@ -155,7 +156,7 @@ enroll() {
 	if [ "$added" = mapping ]; then
 		restart=", restart the wrapper to apply"
 	fi
-	echo "enrolled $name in $keys$restart" >&2
+	echo "enrolled $name (client key list: $keys.sshpiper)$restart" >&2
 }
 
 run() {
@@ -189,12 +190,12 @@ run() {
 		[ -n "$name" ] && [ -f "$keys" ] || continue
 		grep -qF "$mapping_pub" "$keys" || continue
 
-		# authorized_keys is read on every login, so client key changes
-		# apply at once.
+		# Skel matches keys, not sshd restrictions. Read only the
+		# wrapper's own client key list, never sshd's authorized_keys.
 		cat >>"$config" <<EOF
 - from:
     - username: "$name"
-      authorized_keys: "$keys"
+      authorized_keys: "$keys.sshpiper"
   to:
     host: "$sshd_addr"
     username: "$name"

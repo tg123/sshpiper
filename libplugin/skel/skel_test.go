@@ -714,11 +714,7 @@ func TestAuthorizedKeysContainMLDSA(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	line := string(ssh.MarshalAuthorizedKey(pub))
-	if authorizedKeysContain([]byte("restrict "+line), pub.Marshal()) {
-		t.Fatal("authorized a restricted ML-DSA key without enforcing its options")
-	}
-	if !authorizedKeysContain([]byte(line), pub.Marshal()) {
+	if !authorizedKeysContain(ssh.MarshalAuthorizedKey(pub), pub.Marshal()) {
 		t.Fatal("rejected an unrestricted ML-DSA key")
 	}
 }

@@ -79,7 +79,7 @@ pipes:
 
 ### SSH keys
 
-- **`from.authorized_keys`:** A single file path or a list of file paths in the standard `authorized_keys` format for downstream clients to trust by their public keys.
+- **`from.authorized_keys`:** A single file path or a list of file paths in the standard `authorized_keys` format for downstream clients to trust by their public keys. For key types recognized by `x/crypto/ssh`, including ML-DSA, the plugin matches the key without enforcing OpenSSH options such as `from=` or `command=`. Use a separate key list if sshd relies on those restrictions.
 - **`to.private_key`:** The private key for connecting to your upstream server.
 
 **Caveats:**

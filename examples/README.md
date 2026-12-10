@@ -10,4 +10,4 @@ This folder contains minimal demos for new users to try `sshpiper` with Docker C
 
 Other examples:
 
-- [`mldsa-sshd-wrapper`](./mldsa-sshd-wrapper): drop-in script that fronts an old local sshd so users log in with `ssh-mldsa44-ed25519` (post-quantum hybrid, OpenSSH 10.6+) keys from their `~/.ssh/authorized_keys`, with a Docker Compose demo against OpenSSH 9.2.
+- [`mldsa-sshd-wrapper`](./mldsa-sshd-wrapper): drop-in script that fronts an old local sshd so users log in with `ssh-mldsa44-ed25519` (post-quantum hybrid, OpenSSH 10.6+) keys from their `~/.ssh/authorized_keys.sshpiper`, with a Docker Compose demo against OpenSSH 9.2.

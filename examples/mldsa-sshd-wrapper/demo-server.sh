@@ -9,6 +9,6 @@ mkdir -p /run/sshd
 
 # Mapping key only; client keys are enrolled later with
 #   docker compose exec server wrap-sshd.sh enroll alice ssh-mldsa44-ed25519 AAAA...
-# and apply without a restart because authorized_keys is read on every login.
+# and apply without a restart because authorized_keys.sshpiper is read on every login.
 wrap-sshd.sh enroll alice
 exec wrap-sshd.sh

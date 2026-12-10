@@ -292,12 +292,7 @@ func authorizedKeysContain(authorizedKeys, publicKey []byte) bool {
 			continue
 		}
 
-		if key, _, options, _, err := ssh.ParseAuthorizedKey(line); err == nil {
-			// Keep refusing restricted ML-DSA entries now that x/crypto
-			// recognizes them. Skel cannot enforce their options.
-			if len(options) != 0 && strings.HasPrefix(key.Type(), "ssh-mldsa") {
-				continue
-			}
+		if key, _, _, _, err := ssh.ParseAuthorizedKey(line); err == nil {
 			if subtle.ConstantTimeCompare(key.Marshal(), publicKey) == 1 {
 				return true
 			}

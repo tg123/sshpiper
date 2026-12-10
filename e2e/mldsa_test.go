@@ -229,8 +229,11 @@ func TestMLDSA44Ed25519WrapOldSshd(t *testing.T) {
 	if err := os.Chown(filepath.Dir(authorizedKeys), oldsshdUID, oldsshdUID); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Remove(authorizedKeys); err != nil && !os.IsNotExist(err) {
-		t.Fatal(err)
+	wrapperKeys := authorizedKeys + ".sshpiper"
+	for _, path := range []string{authorizedKeys, wrapperKeys} {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
 	}
 
 	// The address the old sshd sees, to exercise the mapping key's from= restriction.
@@ -295,9 +298,19 @@ func TestMLDSA44Ed25519WrapOldSshd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Count(string(enrolled), fmt.Sprintf("from=%q ssh-ed25519 ", localIP)) != 1 ||
-		strings.Count(string(enrolled), strings.TrimSpace(string(clientPub))) != 1 {
-		t.Fatalf("enroll did not add the mapping and client keys exactly once:\n%s", enrolled)
+	if strings.Count(string(enrolled), fmt.Sprintf("from=%q ssh-ed25519 ", localIP)) != 1 || strings.Contains(string(enrolled), mldsaKeyAlgo) {
+		t.Fatalf("expected only the restricted mapping key in sshd's authorized_keys:\n%s", enrolled)
+	}
+	if b, err := os.ReadFile(wrapperKeys); err != nil || string(b) != string(clientPub) {
+		t.Fatalf("expected the client key exactly once in the wrapper allowlist: %v\n%s", err, b)
+	}
+	// A key trusted only by sshd must not grant access through the wrapper.
+	otherPub, err := os.ReadFile(otherKey + ".pub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(authorizedKeys, append(enrolled, otherPub...), 0o600); err != nil {
+		t.Fatal(err)
 	}
 
 	piper, _, _, err := runCmd("sh", script)
