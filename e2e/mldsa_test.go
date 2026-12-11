@@ -299,7 +299,6 @@ func TestMLDSA44Ed25519WrapOldSshd(t *testing.T) {
 		strings.Count(string(enrolled), strings.TrimSpace(string(clientPub))) != 1 {
 		t.Fatalf("enroll did not add the mapping and client keys exactly once:\n%s", enrolled)
 	}
-
 	piper, _, _, err := runCmd("sh", script)
 	if err != nil {
 		t.Fatalf("failed to run wrap-sshd.sh: %v", err)
@@ -354,6 +353,19 @@ func TestMLDSA44Ed25519WrapOldSshd(t *testing.T) {
 		out, err := sshWithKey(otherKey, "true")
 		if err == nil || !strings.Contains(string(out), "Permission denied") {
 			t.Fatalf("expected the unenrolled key to be rejected, err=%v output=%s", err, out)
+		}
+	})
+	t.Run("restricted-mldsa-key-rejected", func(t *testing.T) {
+		otherPub, err := os.ReadFile(otherKey + ".pub")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(authorizedKeys, fmt.Appendf(enrolled, "restrict %s", otherPub), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out, err := sshWithKey(otherKey, "true")
+		if err == nil || !strings.Contains(string(out), "Permission denied") {
+			t.Fatalf("expected the restricted key to be rejected, err=%v output=%s", err, out)
 		}
 	})
 	t.Run("openssh-9.8-rejected", func(t *testing.T) {

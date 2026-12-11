@@ -14,16 +14,11 @@ from OpenSSH 10.6, and clients only see:
 
 ## How it works
 
-Each user lists their `ssh-mldsa44-ed25519` client keys in their usual
-`~/.ssh/authorized_keys`. The old `sshd` skips these entries because it doesn't
-recognize the key type. `sshpiperd` verifies the client's key against that
+Each user lists their `ssh-mldsa44-ed25519` client keys on plain lines in
+`~/.ssh/authorized_keys`. `sshpiperd` verifies the client's key against that
 file, then logs in to `sshd` as the same user with a wrapper-owned Ed25519
 mapping key. Enrolling a user adds the mapping key to their `authorized_keys`,
 restricted with `from="127.0.0.1,::1"` so it only works through the wrapper.
-
-The wrapper cannot enforce `authorized_keys` options, so it ignores any
-`ssh-mldsa44-ed25519` entry that has them (`from=`, `command=`, `restrict`,
-...). List client keys on plain lines without options.
 
 ## Try it with Docker
 
@@ -122,7 +117,7 @@ The mapping key's `from=` restriction still matches because the front reaches
 | `SSHD_HOST` | `127.0.0.1` | address of the wrapped sshd, IPv6 without brackets |
 | `SSHD_PORT` | `22` | port of the wrapped sshd |
 | `SSHD_HOSTKEYS` | `/etc/ssh/ssh_host_*_key.pub` | sshd host public keys to pin |
-| `AUTHORIZED_KEYS` | `.ssh/authorized_keys` | authorized keys file, relative to each home directory |
+| `AUTHORIZED_KEYS` | `.ssh/authorized_keys` | shared authorized keys file, relative to each home directory |
 | `MAPPING_KEY_FROM` | `127.0.0.1,::1` | `from=` restriction for the mapping key; empty disables it |
 | `USERS` | `getent passwd` | `name:home` lines to use instead of the passwd database |
 | `STATE_DIR` | `/etc/sshpiperd/mldsa-wrapper` | host key, mapping key, plugin config and pinned `known_hosts` |

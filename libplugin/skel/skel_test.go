@@ -623,11 +623,10 @@ func TestPasswordCallbackPropagatesKnownHostsError(t *testing.T) {
 	}
 }
 
-// fakeUnknownKey returns a key in SSH wire format whose type golang.org/x/crypto
-// does not implement, as sshpiperd forwards for ssh-mldsa44-ed25519.
+// fakeUnknownKey returns a key in SSH wire format of an unimplemented type.
 func fakeUnknownKey(t *testing.T, keyType string) []byte {
 	t.Helper()
-	raw := make([]byte, 1344)
+	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
 		t.Fatal(err)
 	}
@@ -642,9 +641,9 @@ func authorizedLine(keyType string, blob []byte) string {
 }
 
 func TestPublicKeyCallbackUnknownKeyType(t *testing.T) {
-	const keyType = "ssh-mldsa44-ed25519"
+	const keyType = "test-key@example.org"
 	conn := testConn{user: "alice", id: "pub-id"}
-	mldsa := fakeUnknownKey(t, keyType)
+	plain := fakeUnknownKey(t, keyType)
 	restricted := fakeUnknownKey(t, keyType)
 	other := fakeUnknownKey(t, keyType)
 
@@ -656,7 +655,7 @@ func TestPublicKeyCallbackUnknownKeyType(t *testing.T) {
 	authorized := authorizedLine(keyType, other) +
 		"# comment\n" +
 		`from="127.0.0.1",command="echo a b" ` + authorizedLine(keyType, restricted) +
-		authorizedLine(keyType, mldsa) +
+		authorizedLine(keyType, plain) +
 		string(ssh.MarshalAuthorizedKey(rsaPub)) +
 		"not a key\n" +
 		authorizedLine(keyType, other)
@@ -672,7 +671,7 @@ func TestPublicKeyCallbackUnknownKeyType(t *testing.T) {
 	}
 
 	for name, key := range map[string][]byte{
-		"unknown type":             mldsa,
+		"unknown type":             plain,
 		"known type after unknown": rsaPub.Marshal(),
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -706,8 +705,26 @@ func TestPublicKeyCallbackUnknownKeyType(t *testing.T) {
 	})
 }
 
+func TestAuthorizedKeysContainMLDSA(t *testing.T) {
+	key, err := ssh.GenerateCompositeKey(ssh.KeyAlgoMLDSA44Ed25519)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, err := ssh.NewPublicKey(key.Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := ssh.MarshalAuthorizedKey(pub)
+	if !authorizedKeysContain(line, pub.Marshal(), true) {
+		t.Fatal("rejected an unrestricted ML-DSA key")
+	}
+	if authorizedKeysContain(append([]byte("restrict "), line...), pub.Marshal(), true) {
+		t.Fatal("matched an entry with options in plain-key mode")
+	}
+}
+
 func TestAuthorizedKeysContainUnknownKeyTypeLineParsing(t *testing.T) {
-	const keyType = "ssh-mldsa44-ed25519"
+	const keyType = "test-key@example.org"
 	a := fakeUnknownKey(t, keyType)
 	b := fakeUnknownKey(t, keyType)
 	b64 := base64.StdEncoding.EncodeToString
@@ -744,7 +761,7 @@ func TestAuthorizedKeysContainUnknownKeyTypeLineParsing(t *testing.T) {
 		{"known type with options", `from="127.0.0.1",command="echo a b" ` + string(ssh.MarshalAuthorizedKey(rsaPub)), rsaPub.Marshal(), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := authorizedKeysContain([]byte(tc.authorized), tc.key); got != tc.want {
+			if got := authorizedKeysContain([]byte(tc.authorized), tc.key, false); got != tc.want {
 				t.Fatalf("authorizedKeysContain() = %v, want %v", got, tc.want)
 			}
 		})
