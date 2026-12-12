@@ -29,9 +29,12 @@ const (
 	// in deny mode, how often a write probe is attempted after a failed write
 	defaultProbeInterval = time.Second
 
-	// how long a connection that reached the ssh auth stage is tracked, must
-	// exceed sshpiperd --login-grace-time (default 30s)
-	connTrackTTL = 10 * time.Minute
+	// upper bound for tracking a connection that reached the ssh auth stage.
+	// Entries are removed by a terminal callback (pipe started or pipe create
+	// failed, the latter also fires on the --login-grace-time timeout). The
+	// ttl only guards against leaks on paths without such a callback, so it
+	// must exceed any realistic sshpiperd --login-grace-time.
+	connTrackTTL = 24 * time.Hour
 	resetTimeout = 30 * time.Second
 )
 
@@ -52,12 +55,16 @@ type jail struct {
 	fallback store
 	// denyOnStoreError rejects new connections if the primary store fails
 	denyOnStoreError bool
-	// storeUnhealthy is set in deny mode after a failed write (e.g. redis
-	// read-only or out of memory while reads still work). New connections are
-	// rejected until a write probe succeeds.
-	storeUnhealthy atomic.Bool
-	lastProbe      atomic.Int64
-	probeInterval  time.Duration
+	// In deny mode every failed write (e.g. redis read-only or out of memory
+	// while reads still work) increments writeFailGen. A successful write
+	// probe raises recoveredGen to the generation read before it started, so
+	// a failure during an in-flight probe is never cleared by that probe. The
+	// store is unhealthy while writeFailGen > recoveredGen, new connections are
+	// rejected then.
+	writeFailGen  atomic.Uint64
+	recoveredGen  atomic.Uint64
+	lastProbe     atomic.Int64
+	probeInterval time.Duration
 
 	// banCache remembers recently seen bans locally, nil if primary is local
 	banCache    *gocache.Cache
@@ -165,7 +172,7 @@ func (j *jail) check(ctx context.Context, remoteAddr string) error {
 		}
 	}
 
-	if j.denyOnStoreError && j.storeUnhealthy.Load() && !j.probeRecovered(ctx, ip) {
+	if j.denyOnStoreError && j.storeUnhealthy() && !j.probeRecovered(ctx, ip) {
 		return errStoreUnavailable
 	}
 
@@ -195,8 +202,15 @@ func (j *jail) check(ctx context.Context, remoteAddr string) error {
 	return nil
 }
 
+// storeUnhealthy reports whether a write failure has not been covered by a
+// successful write probe yet.
+func (j *jail) storeUnhealthy() bool {
+	return j.writeFailGen.Load() > j.recoveredGen.Load()
+}
+
 // probeRecovered tries a write probe, at most once per probeInterval, and
-// clears the unhealthy state if it succeeds.
+// reports whether the store is healthy afterwards. A probe only covers the
+// write failures that happened before it started.
 func (j *jail) probeRecovered(ctx context.Context, ip netip.Addr) bool {
 	now := time.Now().UnixNano()
 	last := j.lastProbe.Load()
@@ -205,12 +219,27 @@ func (j *jail) probeRecovered(ctx context.Context, ip netip.Addr) bool {
 		return false
 	}
 
+	gen := j.writeFailGen.Load()
+
 	if err := j.primary.ProbeWrite(ctx); err != nil {
 		j.warnStore("failtoban failure store still not writable", ip, err)
 		return false
 	}
 
-	j.storeUnhealthy.Store(false)
+	// raise recoveredGen to gen, never lower it (probes may overlap if the
+	// store timeout exceeds the probe interval)
+	for {
+		cur := j.recoveredGen.Load()
+		if cur >= gen || j.recoveredGen.CompareAndSwap(cur, gen) {
+			break
+		}
+	}
+
+	if j.storeUnhealthy() {
+		// a write failed while the probe was in flight
+		return false
+	}
+
 	slog.Info("failtoban failure store writable again")
 	return true
 }
@@ -249,7 +278,7 @@ func (j *jail) recordFailure(ctx context.Context, remoteAddr string, msg string,
 		if j.denyOnStoreError {
 			// reads may still work while writes fail, reject new connections
 			// until the store is writable again
-			j.storeUnhealthy.Store(true)
+			j.writeFailGen.Add(1)
 		}
 
 		if j.fallback == nil {

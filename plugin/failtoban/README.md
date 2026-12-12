@@ -22,7 +22,7 @@ sshpiperd <main plugin> -- failtoban
 
 Send `SIGHUP` to reset the jail.
 
-Only connections that reach the SSH authentication stage are counted: failed logins and failures to create the pipe afterwards. Plain TCP connections that close before (load balancer or kubelet health checks, port scans) are not counted, so the source ip of health checks does not get banned. Connections rejected by failtoban itself (already banned or permanently denied) are not counted again.
+Only connections that reach the SSH authentication stage are counted: failed logins and failures to create the pipe afterwards. Plain TCP connections that close before (load balancer or kubelet health checks, port scans) are not counted, so the source ip of health checks does not get banned. Connections rejected by failtoban itself (already banned or permanently denied) are not counted again. A connection is tracked until its pipe is created or fails (including the `--login-grace-time` timeout of sshpiperd), at most 24 hours.
 
 ## Permanent deny list
 
@@ -85,7 +85,7 @@ No bootstrapping is needed apart from the ACL user (see below): keys are created
 ### When redis is unavailable
 
  * `--store-failure-mode local` (default): fall back to per instance counters until redis is reachable again. Bans that were collected locally stay in effect. Logins keep working, brute force protection is reduced to the per instance level.
- * `--store-failure-mode deny`: reject all new connections while redis is unavailable, and fail to start if redis is not reachable at startup. A failed write also counts as unavailable (e.g. a read-only replica or a full Redis that still answers reads): new connections are rejected until a write probe (key `<prefix>health`, at most once per second) succeeds.
+ * `--store-failure-mode deny`: reject all new connections while redis is unavailable, and fail to start if redis is not reachable at startup. A failed write also counts as unavailable (e.g. a read-only replica or a full Redis that still answers reads): new connections are rejected until a write probe (key `<prefix>health`, at most once per second) succeeds. A probe only clears write failures that happened before it started.
  * Failures that cannot be written to redis are always counted locally on the instance, in both modes.
  * Redis commands are not retried automatically (a retried increment could count a failure twice), a single failed operation is handled by the failure mode above.
 

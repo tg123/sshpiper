@@ -693,6 +693,9 @@ func TestDeniedConnectionsCauseNoStoreAccess(t *testing.T) {
 type writeFailingStore struct {
 	incrErr  error
 	probeErr error
+	// probeHook runs inside ProbeWrite, e.g. to simulate a concurrent write
+	// failure while the probe is in flight
+	probeHook func()
 }
 
 func (w *writeFailingStore) Failures(context.Context, netip.Addr) (int, error) { return 0, nil }
@@ -701,7 +704,12 @@ func (w *writeFailingStore) Incr(context.Context, netip.Addr) (int, error) { ret
 
 func (w *writeFailingStore) Reset(context.Context) error { return nil }
 
-func (w *writeFailingStore) ProbeWrite(context.Context) error { return w.probeErr }
+func (w *writeFailingStore) ProbeWrite(context.Context) error {
+	if w.probeHook != nil {
+		w.probeHook()
+	}
+	return w.probeErr
+}
 
 func TestDenyModeRejectsAfterWriteFailure(t *testing.T) {
 	ctx := context.Background()
@@ -736,7 +744,7 @@ func TestDenyModeRejectsAfterWriteFailure(t *testing.T) {
 	if err := j.check(ctx, "5.6.7.8:1001"); err != nil {
 		t.Errorf("expected recovery after successful write probe: %v", err)
 	}
-	if j.storeUnhealthy.Load() {
+	if j.storeUnhealthy() {
 		t.Errorf("expected store to be healthy again")
 	}
 }
@@ -797,5 +805,69 @@ func TestPipeStartClearsTracking(t *testing.T) {
 	j.recordPipeCreateFailure(ctx, "1.2.3.4:1000", errors.New("EOF"))
 	if n, _ := j.primary.Failures(ctx, netip.MustParseAddr("1.2.3.4")); n != 0 {
 		t.Errorf("stale tracking entry counted, got %d", n)
+	}
+}
+
+func TestProbeDoesNotClearNewerWriteFailure(t *testing.T) {
+	ctx := context.Background()
+	errReadOnly := errors.New("READONLY")
+	st := &writeFailingStore{incrErr: errReadOnly}
+
+	j, err := newSharedJail(5, time.Minute, false, emptyIPSet(t), emptyIPSet(t), st, storeFailureModeDeny)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j.probeInterval = 0
+
+	// first write failure, store unhealthy
+	j.recordFailure(ctx, "1.2.3.4:1000", "test")
+	if !j.storeUnhealthy() {
+		t.Fatal("expected unhealthy store after write failure")
+	}
+
+	// the probe itself succeeds, but another admitted connection fails to
+	// write while the probe is in flight
+	st.probeHook = func() {
+		st.probeHook = nil
+		j.recordFailure(ctx, "1.2.3.4:1001", "test")
+	}
+
+	if err := j.check(ctx, "5.6.7.8:1000"); !errors.Is(err, errStoreUnavailable) {
+		t.Errorf("expected rejection, the newer write failure must not be cleared: %v", err)
+	}
+	if !j.storeUnhealthy() {
+		t.Errorf("newer write failure was cleared by an older probe")
+	}
+
+	// a later probe without concurrent failures recovers
+	if err := j.check(ctx, "5.6.7.8:1001"); err != nil {
+		t.Errorf("expected recovery after a clean probe: %v", err)
+	}
+	if j.storeUnhealthy() {
+		t.Errorf("expected healthy store")
+	}
+}
+
+func TestConnTrackingOutlivesLoginGraceTime(t *testing.T) {
+	// entries are removed by terminal callbacks, the ttl is only a leak guard
+	// and must exceed any realistic sshpiperd --login-grace-time
+	if connTrackTTL < 24*time.Hour {
+		t.Errorf("connection tracking ttl too short: %v", connTrackTTL)
+	}
+
+	ctx := context.Background()
+	j := newLocalJail(5, time.Minute, false, emptyIPSet(t), emptyIPSet(t))
+
+	if err := j.check(ctx, "1.2.3.4:1000"); err != nil {
+		t.Fatal(err)
+	}
+
+	// still tracked without a terminal callback, its failure is counted
+	if _, tracked := j.conns.Get("1.2.3.4:1000"); !tracked {
+		t.Fatal("expected tracked connection")
+	}
+	j.recordPipeCreateFailure(ctx, "1.2.3.4:1000", errors.New("pipe establishing timeout"))
+	if n, _ := j.primary.Failures(ctx, netip.MustParseAddr("1.2.3.4")); n != 1 {
+		t.Errorf("expected failure counted, got %d", n)
 	}
 }
