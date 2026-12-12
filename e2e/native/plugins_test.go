@@ -5,6 +5,7 @@ package native_test
 import (
 	"bufio"
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -150,6 +151,66 @@ pipes:
 	address := piper.waitReady(t)
 	s.route(t, address, "native_user")
 	_, err := dialPiperAs(t, address, s.signer, "unmatched", ssh.Password("pass"))
+	requireAuthenticationFailure(t, err)
+	t.Run("mldsa44-ed25519-upstream", func(t *testing.T) { testYAMLMLDSA(t, s) })
+}
+
+// testYAMLMLDSA routes to an OpenSSH 10.6 upstream that only accepts
+// ssh-mldsa44-ed25519, so sshpiperd must verify the upstream's composite host
+// key against known_hosts and sign with a composite mapping key. Plugins pass
+// both keys through as raw bytes; only the daemon handles the algorithm.
+func testYAMLMLDSA(t *testing.T, s *nativeSuite) {
+	readFixture := func(name string) string {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(s.mldsaFixtures, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return base64.StdEncoding.EncodeToString(data)
+	}
+	host, port, err := net.SplitHostPort(s.mldsaUpstream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	knownHosts := func(pubFixture string) string {
+		pub, err := base64.StdEncoding.DecodeString(readFixture(pubFixture))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return base64.StdEncoding.EncodeToString(fmt.Appendf(nil, "[%s]:%s %s", host, port, pub))
+	}
+	authorized := base64.StdEncoding.EncodeToString(ssh.MarshalAuthorizedKey(s.signer.PublicKey()))
+	privateKey := readFixture("id_mldsa44_ed25519")
+	pipe := func(user, knownHostsData string) string {
+		return fmt.Sprintf(`- from:
+    - username: %q
+      authorized_keys_data: %q
+  to:
+    host: %q
+    username: "user"
+    private_key_data: %q
+    known_hosts_data: %q
+`, user, authorized, s.mldsaUpstream, privateKey, knownHostsData)
+	}
+	config := filepath.Join(t.TempDir(), "mldsa rules.yaml")
+	writeFixture(t, config, "version: \"1.0\"\npipes:\n"+
+		pipe("mldsa", knownHosts("ssh_host_mldsa44_ed25519_key.pub"))+
+		// A different ssh-mldsa44-ed25519 key must not match the upstream.
+		pipe("mldsa_wrong_host", knownHosts("id_mldsa44_ed25519.pub")))
+	args := []string{s.plugins["yaml"], "--config", config}
+	if runtime.GOOS == "windows" {
+		args = append(args, "--no-check-perm")
+	}
+	piper := s.start(t, args...)
+	address := piper.waitReady(t)
+
+	client, err := dialPiperAs(t, address, s.signer, "mldsa", ssh.PublicKeys(s.signer))
+	if err != nil {
+		t.Fatal(err)
+	}
+	runWhoami(t, client)
+
+	_, err = dialPiperAs(t, address, s.signer, "mldsa_wrong_host", ssh.PublicKeys(s.signer))
 	requireAuthenticationFailure(t, err)
 }
 

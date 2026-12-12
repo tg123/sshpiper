@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"crypto/rsa"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"testing"
@@ -619,5 +620,150 @@ func TestPasswordCallbackPropagatesKnownHostsError(t *testing.T) {
 
 	if _, err := p.PasswordCallback(conn, []byte("secret")); err == nil || !errors.Is(err, expErr) {
 		t.Fatalf("expected known hosts error propagation, got %v", err)
+	}
+}
+
+// fakeUnknownKey returns a key in SSH wire format of an unimplemented type.
+func fakeUnknownKey(t *testing.T, keyType string) []byte {
+	t.Helper()
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		t.Fatal(err)
+	}
+	return ssh.Marshal(struct {
+		Type string
+		Key  []byte
+	}{keyType, raw})
+}
+
+func authorizedLine(keyType string, blob []byte) string {
+	return keyType + " " + base64.StdEncoding.EncodeToString(blob) + " comment\n"
+}
+
+func TestPublicKeyCallbackUnknownKeyType(t *testing.T) {
+	const keyType = "test-key@example.org"
+	conn := testConn{user: "alice", id: "pub-id"}
+	plain := fakeUnknownKey(t, keyType)
+	restricted := fakeUnknownKey(t, keyType)
+	other := fakeUnknownKey(t, keyType)
+
+	rsaPub, err := ssh.NewPublicKey(&mustRSAKey(t).PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	authorized := authorizedLine(keyType, other) +
+		"# comment\n" +
+		`from="127.0.0.1",command="echo a b" ` + authorizedLine(keyType, restricted) +
+		authorizedLine(keyType, plain) +
+		string(ssh.MarshalAuthorizedKey(rsaPub)) +
+		"not a key\n" +
+		authorizedLine(keyType, other)
+
+	newPlugin := func() *SkelPlugin {
+		from := &publicKeyFrom{
+			to:         &privateKeyTo{host: "example.com:22", priv: []byte("k")},
+			authorized: []byte(authorized),
+		}
+		return NewSkelPlugin(func(conn libplugin.ConnMetadata) ([]SkelPipe, error) {
+			return []SkelPipe{testPipe{froms: []SkelPipeFrom{from}}}, nil
+		})
+	}
+
+	for name, key := range map[string][]byte{
+		"unknown type":             plain,
+		"known type after unknown": rsaPub.Marshal(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := newPlugin().PublicKeyCallback(conn, key); err != nil {
+				t.Fatalf("expected key to be authorized: %v", err)
+			}
+		})
+	}
+
+	for name, key := range map[string][]byte{
+		"unknown type with options": restricted,
+		"unlisted unknown key":      fakeUnknownKey(t, keyType),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := newPlugin().PublicKeyCallback(conn, key); err == nil {
+				t.Fatal("expected key to be rejected")
+			}
+		})
+	}
+
+	t.Run("unknown certificate", func(t *testing.T) {
+		cert := fakeUnknownKey(t, keyType+"-cert")
+		authorized := authorizedLine(keyType+"-cert", cert)
+		from := &publicKeyFrom{to: &privateKeyTo{host: "example.com:22"}, authorized: []byte(authorized)}
+		p := NewSkelPlugin(func(conn libplugin.ConnMetadata) ([]SkelPipe, error) {
+			return []SkelPipe{testPipe{froms: []SkelPipeFrom{from}}}, nil
+		})
+		if _, err := p.PublicKeyCallback(conn, cert); err == nil {
+			t.Fatal("expected unverifiable certificate to be rejected")
+		}
+	})
+}
+
+func TestAuthorizedKeysContainMLDSA(t *testing.T) {
+	key, err := ssh.GenerateCompositeKey(ssh.KeyAlgoMLDSA44Ed25519)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, err := ssh.NewPublicKey(key.Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := ssh.MarshalAuthorizedKey(pub)
+	if !authorizedKeysContain(line, pub.Marshal(), true) {
+		t.Fatal("rejected an unrestricted ML-DSA key")
+	}
+	if authorizedKeysContain(append([]byte("restrict "), line...), pub.Marshal(), true) {
+		t.Fatal("matched an entry with options in plain-key mode")
+	}
+}
+
+func TestAuthorizedKeysContainUnknownKeyTypeLineParsing(t *testing.T) {
+	const keyType = "test-key@example.org"
+	a := fakeUnknownKey(t, keyType)
+	b := fakeUnknownKey(t, keyType)
+	b64 := base64.StdEncoding.EncodeToString
+	aLine := keyType + " " + b64(a)
+
+	rsaPub, err := ssh.NewPublicKey(&mustRSAKey(t).PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name       string
+		authorized string
+		key        []byte
+		want       bool
+	}{
+		{"key in quoted option", `command="echo ` + aLine + ` ignored" ` + keyType + " " + b64(b), a, false},
+		{"listed key after quoted option", `command="echo ` + aLine + ` ignored" ` + keyType + " " + b64(b), b, false},
+		{"key in escaped quoted option", `command="echo \"` + aLine + `\" x" ` + keyType + " " + b64(b), a, false},
+		{"key in comment", keyType + " " + b64(b) + " comment " + aLine, a, false},
+		{"listed key before comment", keyType + " " + b64(b) + " comment " + aLine, b, true},
+		{"bare option", "restrict " + aLine, a, false},
+		{"tab separated options", "no-pty,from=\"10.0.0.1\"\t" + aLine, a, false},
+		{"no options", aLine + " comment", a, true},
+		{"unterminated quote", `command="echo ` + aLine, a, false},
+		{"bad base64", keyType + " !" + b64(a)[1:], a, false},
+		{"mismatched type", "ssh-other " + b64(a), a, false},
+		{"missing blob", keyType, a, false},
+		{"malformed lines before valid", `command="echo ` + aLine + "\n" +
+			keyType + " !" + b64(a)[1:] + "\n" +
+			"ssh-other " + b64(a) + "\n" +
+			keyType + "\n" +
+			aLine, a, true},
+		{"known type with options", `from="127.0.0.1",command="echo a b" ` + string(ssh.MarshalAuthorizedKey(rsaPub)), rsaPub.Marshal(), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := authorizedKeysContain([]byte(tc.authorized), tc.key, false); got != tc.want {
+				t.Fatalf("authorizedKeysContain() = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }

@@ -138,9 +138,20 @@ func main() {
 			&cli.StringFlag{
 				Name:    "server-key",
 				Aliases: []string{"i"},
-				Usage:   "server key files, support wildcard",
-				Value:   "/etc/ssh/ssh_host_ed25519_key",
+				Usage:   "load only these server key files (supports a wildcard), instead of the default host keys",
 				EnvVars: []string{"SSHPIPERD_SERVER_KEY"},
+			},
+			&cli.StringFlag{
+				Name:    "server-key-dir",
+				Value:   "/etc/ssh",
+				Usage:   "directory for managed host keys (ECDSA P-384 and hybrid ML-DSA/Ed25519 by default)",
+				EnvVars: []string{"SSHPIPERD_SERVER_KEY_DIR"},
+			},
+			&cli.StringSliceFlag{
+				Name:        "default-host-key-algos",
+				Usage:       "managed host key algorithms to offer downstream clients (repeatable or comma-separated)",
+				DefaultText: "ssh-mldsa44-ed25519,ecdsa-sha2-nistp384",
+				EnvVars:     []string{"SSHPIPERD_DEFAULT_HOST_KEY_ALGOS"},
 			},
 			&cli.StringFlag{
 				Name:    "server-key-data",
@@ -158,10 +169,16 @@ func main() {
 				EnvVars: []string{"SSHPIPERD_SERVER_CERT_DATA"},
 			},
 			&cli.StringFlag{
-				Name:    "server-key-generate-mode",
-				Usage:   "server key generate mode, one of: disable, notexist, always. generated key will be written to `server-key` if notexist or always",
-				Value:   "disable",
-				EnvVars: []string{"SSHPIPERD_SERVER_KEY_GENERATE_MODE"},
+				Name:        "server-key-generate-mode",
+				Usage:       "server key generation mode: disable, notexist, or always",
+				DefaultText: "notexist for the default key pair; disable for explicit key or certificate configurations",
+				EnvVars:     []string{"SSHPIPERD_SERVER_KEY_GENERATE_MODE"},
+			},
+			&cli.StringFlag{
+				Name:        "server-key-generate-type",
+				Usage:       "comma-separated host key types to generate: ecdsa (ecdsa-sha2-nistp384), ssh-mldsa44-ed25519; an explicit key file takes one type",
+				DefaultText: "ecdsa,ssh-mldsa44-ed25519 for the default keys; ecdsa for an explicit key file",
+				EnvVars:     []string{"SSHPIPERD_SERVER_KEY_GENERATE_TYPE"},
 			},
 			&cli.DurationFlag{
 				Name:    "login-grace-time",
