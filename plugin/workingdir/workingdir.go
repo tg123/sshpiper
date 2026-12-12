@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -17,10 +18,7 @@ type workingdir struct {
 	Strict      bool
 }
 
-// Base username validation on Debians default: https://sources.debian.net/src/adduser/3.113%2Bnmu3/adduser.conf/#L85
-// -> NAME_REGEX="^[a-z][-a-z0-9_]*\$"
-// The length is limited to 32 characters. See man 8 useradd: https://linux.die.net/man/8/useradd
-var usernameRule *regexp.Regexp = regexp.MustCompile("^[a-z_][-a-z0-9_]{0,31}$")
+var usernameRule = regexp.MustCompile(`^[a-z_][-a-z0-9_.]{0,31}$`)
 
 const (
 	userAuthorizedKeysFile = "authorized_keys"
@@ -30,7 +28,8 @@ const (
 )
 
 func isUsernameSecure(user string) bool {
-	return usernameRule.MatchString(user)
+	// Windows strips trailing dots and reserves device names, even with an extension.
+	return usernameRule.MatchString(user) && !strings.HasSuffix(user, ".") && filepath.IsLocal(user)
 }
 
 func (w *workingdir) checkPerm(file string) error {
@@ -69,13 +68,26 @@ func (w *workingdir) Readfile(file string) ([]byte, error) {
 	return os.ReadFile(w.fullpath(file))
 }
 
-func (w *workingdir) Exists(file string) bool {
-	info, err := os.Stat(w.fullpath(file))
-	if os.IsNotExist(err) {
-		return false
+func (w *workingdir) usesKeyAuth() (bool, error) {
+	present := 0
+	for _, file := range []string{userAuthorizedKeysFile, userKeyFile} {
+		info, err := os.Lstat(w.fullpath(file))
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		if !info.Mode().IsRegular() && info.Mode()&os.ModeSymlink == 0 {
+			return false, fmt.Errorf("%s is not a key file", file)
+		}
+		present++
 	}
 
-	return !info.IsDir()
+	if present == 1 {
+		return false, fmt.Errorf("%s and %s must be configured together", userAuthorizedKeysFile, userKeyFile)
+	}
+	return present == 2, nil
 }
 
 // TODO refactor this

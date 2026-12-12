@@ -71,6 +71,8 @@ func (s *skelpipeWrapper) From() []skel.SkelPipeFrom {
 			froms = append(froms, &skelpipePublicKeyWrapper{
 				skelpipeFromWrapper: *w,
 			})
+		} else if f.HtpasswdData == "" && f.HtpasswdFile == "" && !w.canPassThroughPassword() {
+			slog.Error("skipping from entry: upstream credentials require downstream authorized keys or htpasswd", "namespace", s.pipe.Namespace, "pipe", s.pipe.Name, "username", f.Username)
 		} else {
 			froms = append(froms, &skelpipePasswordWrapper{
 				skelpipeFromWrapper: *w,
@@ -78,6 +80,10 @@ func (s *skelpipeWrapper) From() []skel.SkelPipeFrom {
 		}
 	}
 	return froms
+}
+
+func (s *skelpipeFromWrapper) canPassThroughPassword() bool {
+	return s.to.PrivateKeySecret.Name == "" && s.to.PasswordSecret.Name == "" && !isKubectlExecEnabled(s.pipe)
 }
 
 func (s *skelpipeToWrapper) User(conn libplugin.ConnMetadata) string {
@@ -159,8 +165,11 @@ func (s *skelpipePasswordWrapper) TestPassword(conn libplugin.ConnMetadata, pass
 		return false, err
 	}
 
-	pwdmatched := len(pwds) == 0
+	if len(pwds) == 0 {
+		return s.canPassThroughPassword(), nil
+	}
 
+	pwdmatched := false
 	for _, data := range pwds {
 		slog.Debug("try to match password using htpasswd")
 		auth, err := htpasswd.NewFromReader(bytes.NewReader(data), htpasswd.DefaultSystems, nil)
@@ -173,7 +182,7 @@ func (s *skelpipePasswordWrapper) TestPassword(conn libplugin.ConnMetadata, pass
 		}
 	}
 
-	return pwdmatched, nil // yaml do not test input password
+	return pwdmatched, nil
 }
 
 func (s *skelpipePublicKeyWrapper) AuthorizedKeys(conn libplugin.ConnMetadata) ([]byte, error) {

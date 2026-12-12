@@ -1,10 +1,13 @@
 package skel
 
 import (
+	"bytes"
 	"crypto/subtle"
+	"encoding/base64"
 	"fmt"
 	"net"
 	"strconv"
+	"strings"
 
 	"github.com/tg123/sshpiper/libplugin"
 	"golang.org/x/crypto/ssh"
@@ -12,6 +15,9 @@ import (
 
 type SkelPlugin struct {
 	listPipe func(libplugin.ConnMetadata) ([]SkelPipe, error)
+
+	// PlainAuthorizedKeys skips entries with options when matching a client key.
+	PlainAuthorizedKeys bool
 }
 
 func NewSkelPlugin(listPipe func(libplugin.ConnMetadata) ([]SkelPipe, error)) *SkelPlugin {
@@ -156,7 +162,13 @@ func (p *SkelPlugin) PasswordCallback(conn libplugin.ConnMetadata, password []by
 func (p *SkelPlugin) PublicKeyCallback(conn libplugin.ConnMetadata, publicKey []byte) (*libplugin.Upstream, error) {
 	pubKey, err := ssh.ParsePublicKey(publicKey)
 	if err != nil {
-		return nil, err
+		// sshpiperd may accept key types that golang.org/x/crypto does not
+		// implement yet, after verifying the client's signature itself.
+		// We can match their raw encoding, but cannot validate certificates.
+		if keyType, ok := wireKeyType(publicKey); !ok || strings.Contains(keyType, "-cert") {
+			return nil, err
+		}
+		pubKey = nil
 	}
 
 	pkcert, isCert := pubKey.(*ssh.Certificate)
@@ -201,23 +213,12 @@ func (p *SkelPlugin) PublicKeyCallback(conn libplugin.ConnMetadata, publicKey []
 				}
 			}
 		} else {
-			rest, err := fromPubKey.AuthorizedKeys(conn)
+			authorizedKeys, err := fromPubKey.AuthorizedKeys(conn)
 			if err != nil {
 				return false, err
 			}
 
-			var authedPubkey ssh.PublicKey
-			for len(rest) > 0 {
-				authedPubkey, _, _, rest, err = ssh.ParseAuthorizedKey(rest)
-				if err != nil {
-					return false, err
-				}
-
-				if subtle.ConstantTimeCompare(authedPubkey.Marshal(), publicKey) == 1 {
-					verified = true
-					break
-				}
-			}
+			verified = authorizedKeysContain(authorizedKeys, publicKey, p.PlainAuthorizedKeys)
 		}
 
 		return verified, nil
@@ -281,4 +282,92 @@ func (p *SkelPlugin) createUpstream(conn libplugin.ConnMetadata, to SkelPipeTo, 
 	}
 
 	return u, err
+}
+
+// authorizedKeysContain reports whether publicKey, in SSH wire format, is
+// listed in authorizedKeys. Lines whose key type golang.org/x/crypto cannot
+// parse are compared by their raw encoding. Malformed lines and unknown keys
+// with options (from=, command=, restrict, ...) are skipped.
+func authorizedKeysContain(authorizedKeys, publicKey []byte, plainOnly bool) bool {
+	for _, line := range bytes.Split(authorizedKeys, []byte("\n")) {
+		line = bytes.TrimSpace(line)
+		if len(line) == 0 || line[0] == '#' {
+			continue
+		}
+
+		if key, _, options, _, err := ssh.ParseAuthorizedKey(line); err == nil {
+			if (!plainOnly || len(options) == 0) && subtle.ConstantTimeCompare(key.Marshal(), publicKey) == 1 {
+				return true
+			}
+			continue
+		}
+
+		blob, hasOptions, ok := parseUnknownAuthorizedKey(string(line))
+		if ok && !hasOptions && subtle.ConstantTimeCompare(blob, publicKey) == 1 {
+			return true
+		}
+	}
+
+	return false
+}
+
+// parseUnknownAuthorizedKey parses an authorized_keys line of the form
+// "[options] type base64-blob [comment]" without interpreting the key, and
+// returns the blob and whether an options field is present. Like
+// ssh.ParseAuthorizedKey, the line is first read as "type blob comment" and
+// otherwise as a quote-aware options field up to the first unquoted space or
+// tab, followed by "type blob comment".
+func parseUnknownAuthorizedKey(line string) (blob []byte, hasOptions, ok bool) {
+	if blob, ok := parseKeyTypeAndBlob(line); ok {
+		return blob, false, true
+	}
+
+	end := -1
+	inQuote := false
+	for i := 0; i < len(line) && end < 0; i++ {
+		switch c := line[i]; {
+		case !inQuote && (c == ' ' || c == '\t'):
+			end = i
+		case c == '"' && (i == 0 || line[i-1] != '\\'):
+			inQuote = !inQuote
+		}
+	}
+	if end < 0 {
+		return nil, false, false
+	}
+
+	blob, ok = parseKeyTypeAndBlob(line[end:])
+	return blob, true, ok
+}
+
+// parseKeyTypeAndBlob parses "type base64-blob [comment]" and checks that the
+// blob encodes a key of the stated type.
+func parseKeyTypeAndBlob(s string) ([]byte, bool) {
+	fields := strings.FieldsFunc(s, func(r rune) bool { return r == ' ' || r == '\t' })
+	if len(fields) < 2 {
+		return nil, false
+	}
+
+	blob, err := base64.StdEncoding.DecodeString(fields[1])
+	if err != nil {
+		return nil, false
+	}
+
+	if keyType, ok := wireKeyType(blob); !ok || keyType != fields[0] {
+		return nil, false
+	}
+
+	return blob, true
+}
+
+// wireKeyType returns the key type name that prefixes an SSH wire format key.
+func wireKeyType(blob []byte) (string, bool) {
+	var w struct {
+		Type string
+		Rest []byte `ssh:"rest"`
+	}
+	if err := ssh.Unmarshal(blob, &w); err != nil || w.Type == "" {
+		return "", false
+	}
+	return w.Type, true
 }

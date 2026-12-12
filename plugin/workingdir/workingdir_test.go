@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -26,6 +27,12 @@ func TestIsUsernameSecure(t *testing.T) {
 	}{
 		{name: "simple", user: "alice", want: true},
 		{name: "withDash", user: "a-user", want: true},
+		{name: "withDot", user: "first.last", want: true},
+		{name: "deviceName", user: "nul.txt", want: runtime.GOOS != "windows"},
+		{name: "trailingDot", user: "alice.", want: false},
+		{name: "parent", user: "..", want: false},
+		{name: "slash", user: "alice/bob", want: false},
+		{name: "backslash", user: `alice\bob`, want: false},
 		{name: "withUnderscore", user: "a_user", want: true},
 		{name: "leadingUnderscore", user: "_alice", want: true},
 		{name: "withNumber", user: "a1", want: true},
@@ -106,7 +113,7 @@ func TestWorkingdirPermissionChecks(t *testing.T) {
 
 func TestWorkingdirFactoryListPipe(t *testing.T) {
 	root := t.TempDir()
-	user := "alice"
+	user := "first.last"
 	userDir := filepath.Join(root, user)
 
 	if err := os.MkdirAll(userDir, 0o700); err != nil {
@@ -126,11 +133,10 @@ func TestWorkingdirFactoryListPipe(t *testing.T) {
 	}
 
 	fac := workingdirFactory{
-		root:             root,
-		allowBadUsername: true,
-		noCheckPerm:      false,
-		strictHostKey:    true,
-		recursiveSearch:  false,
+		root:            root,
+		noCheckPerm:     false,
+		strictHostKey:   true,
+		recursiveSearch: false,
 	}
 
 	pipes, err := fac.listPipe(fakeConn{user: user})
@@ -177,5 +183,80 @@ func TestWorkingdirFactoryListPipe(t *testing.T) {
 
 	if !private.dir.Strict {
 		t.Fatal("expected Strict flag to propagate to wrapper")
+	}
+}
+
+func TestWorkingdirFactoryListPipeRejectsBadUsername(t *testing.T) {
+	root := t.TempDir()
+	for _, tc := range []struct {
+		name            string
+		noCheckPerm     bool
+		recursiveSearch bool
+	}{
+		{name: "default"},
+		{name: "noCheckPerm", noCheckPerm: true},
+		{name: "recursiveSearch", recursiveSearch: true},
+		{name: "both", noCheckPerm: true, recursiveSearch: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fac := workingdirFactory{root: root, noCheckPerm: tc.noCheckPerm, recursiveSearch: tc.recursiveSearch}
+			for _, user := range []string{"../alice", "alice."} {
+				if _, err := fac.listPipe(fakeConn{user: user}); err == nil || !strings.HasPrefix(err.Error(), "bad username:") {
+					t.Errorf("listPipe(%q) error = %v, want bad username", user, err)
+				}
+			}
+		})
+	}
+}
+
+func TestWorkingdirSkipsIncompleteKeyPairs(t *testing.T) {
+	root := t.TempDir()
+	conn := fakeConn{user: "alice"}
+	userDir := filepath.Join(root, conn.User())
+	for _, file := range []string{userKeyFile, userAuthorizedKeysFile} {
+		dir := filepath.Join(userDir, file+"-only")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, userUpstreamFile), []byte("other.example\n"), 0o400); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, file), nil, 0o400); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(userDir, userUpstreamFile), []byte("password.example\n"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+
+	fac := workingdirFactory{root: root, recursiveSearch: true, noCheckPerm: true}
+	pipes, err := fac.listPipe(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pipes) != 1 {
+		t.Fatalf("want only the complete password route, got %d routes", len(pipes))
+	}
+	from := pipes[0].From()
+	if len(from) != 1 {
+		t.Fatalf("want one downstream method, got %d", len(from))
+	}
+	password, ok := from[0].(*skelpipePasswordWrapper)
+	if !ok {
+		t.Fatalf("expected password forwarding, got %T", from[0])
+	}
+
+	// A configuration update must not change the credential of an in-flight match.
+	for _, file := range []string{userAuthorizedKeysFile, userKeyFile} {
+		if err := os.WriteFile(filepath.Join(userDir, file), nil, 0o400); err != nil {
+			t.Fatal(err)
+		}
+	}
+	to, err := password.MatchConn(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := to.(*skelpipeToPasswordWrapper); !ok || to.Host(conn) != "password.example" {
+		t.Fatalf("expected the original password upstream, got %#v", to)
 	}
 }
