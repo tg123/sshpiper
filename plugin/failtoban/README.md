@@ -91,7 +91,7 @@ No bootstrapping is needed apart from the ACL user (see below): keys are created
 
 ### SIGHUP
 
-`SIGHUP` on any instance clears the **shared** jail for all instances. Other instances may keep a ban they have seen within the last 5 seconds.
+`SIGHUP` on any instance clears the **shared Redis counters** for all instances, as well as the local fallback counters and cached bans of the signaled instance itself. Other instances may retain Redis-derived bans for up to 5 seconds. Local fallback counters on other instances are not cleared and may enforce bans until their `ban-duration` expires; send `SIGHUP` to every instance to clear those counters too.
 
 ### Kubernetes example
 
