@@ -61,6 +61,8 @@ func (s *skelpipeWrapper) From() []skel.SkelPipeFrom {
 			froms = append(froms, &skelpipePublicKeyWrapper{
 				skelpipeFromWrapper: *w,
 			})
+		} else if w.to.hasPrivateKey() {
+			slog.Error("skipping from entry: an upstream private key requires downstream authorized keys or a trusted user CA", "username", f.Username)
 		} else {
 			froms = append(froms, &skelpipePasswordWrapper{
 				skelpipeFromWrapper: *w,
@@ -144,7 +146,7 @@ func (s *skelpipeFromWrapper) MatchConn(conn libplugin.ConnMetadata) (skel.SkelP
 
 	if matched {
 
-		if s.to.PrivateKey != "" || s.to.PrivateKeyData != "" {
+		if s.to.hasPrivateKey() {
 			return &skelpipeToPrivateKeyWrapper{
 				skelpipeToWrapper: skelpipeToWrapper{
 					config:   s.config,
@@ -167,7 +169,8 @@ func (s *skelpipeFromWrapper) MatchConn(conn libplugin.ConnMetadata) (skel.SkelP
 }
 
 func (s *skelpipePasswordWrapper) TestPassword(conn libplugin.ConnMetadata, password []byte) (bool, error) {
-	return true, nil // yaml do not test input password
+	// YAML has no local password verifier; only the original password may be forwarded.
+	return !s.to.hasPrivateKey(), nil
 }
 
 func (s *skelpipePublicKeyWrapper) AuthorizedKeys(conn libplugin.ConnMetadata) ([]byte, error) {

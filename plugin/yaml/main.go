@@ -10,6 +10,7 @@ import (
 
 func main() {
 	plugin := newYamlPlugin()
+	s := skel.NewSkelPlugin(plugin.listPipe)
 
 	libplugin.CreateAndRunPluginTemplate(&libplugin.PluginTemplate{
 		Name:  "yaml",
@@ -23,6 +24,12 @@ func main() {
 				Destination: &plugin.FileGlobs,
 			},
 			&cli.BoolFlag{
+				Name:        "plain-authorized-keys",
+				Usage:       "only match authorized_keys entries without options",
+				EnvVars:     []string{"SSHPIPERD_YAML_PLAIN_AUTHORIZED_KEYS"},
+				Destination: &s.PlainAuthorizedKeys,
+			},
+			&cli.BoolFlag{
 				Name:        "no-check-perm",
 				Usage:       "disable 0400 checking",
 				EnvVars:     []string{"SSHPIPERD_YAML_NOCHECKPERM"},
@@ -30,8 +37,7 @@ func main() {
 			},
 		},
 		CreateConfig: func(c *cli.Context) (*libplugin.SshPiperPluginConfig, error) {
-			skel := skel.NewSkelPlugin(plugin.listPipe)
-			return skel.CreateConfig(), nil
+			return s.CreateConfig(), nil
 		},
 	})
 }

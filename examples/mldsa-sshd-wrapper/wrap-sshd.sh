@@ -6,12 +6,12 @@
 #
 #   wrap-sshd.sh enroll <user> [ssh-mldsa44-ed25519 AAAA... [comment]]
 #       Add the sshpiper mapping key to ~user/.ssh/authorized_keys so sshd
-#       accepts logins forwarded by sshpiperd, and optionally the user's
-#       ssh-mldsa44-ed25519 client key, pasted as one line (a .pub file path
-#       or - for stdin also work). Restart the wrapper after enrolling a new user.
+#       accepts logins forwarded by sshpiperd. An optional client key goes in
+#       the same file (paste a line, give a .pub path or use - for
+#       stdin). Restart the wrapper after enrolling a new user.
 #   wrap-sshd.sh [run]
 #       Serve enrolled users. Clients log in with an ssh-mldsa44-ed25519 key
-#       listed in their ~/.ssh/authorized_keys (sshd itself ignores it).
+#       listed in their ~/.ssh/authorized_keys.
 #
 # Every setting can be overridden through the environment, see README.md.
 set -eu
@@ -217,7 +217,7 @@ EOF
 		--server-key-generate-type ssh-mldsa44-ed25519 \
 		--allowed-downstream-keyexchange-algos mlkem768x25519-sha256 \
 		--allowed-downstream-pubkey-algos ssh-mldsa44-ed25519 \
-		"$PLUGIN_DIR/yaml" --config "$config"
+		"$PLUGIN_DIR/yaml" --config "$config" --plain-authorized-keys
 }
 
 case "${1:-run}" in

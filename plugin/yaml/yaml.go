@@ -25,7 +25,7 @@ type yamlPipeFrom struct {
 }
 
 func (f yamlPipeFrom) SupportPublicKey() bool {
-	return f.AuthorizedKeys.Any() || f.AuthorizedKeysData.Any() || f.TrustedUserCAKeys.Any() || f.TrustedUserCAKeysData.Any()
+	return f.AuthorizedKeys.Configured() || f.AuthorizedKeysData.Configured() || f.TrustedUserCAKeys.Configured() || f.TrustedUserCAKeysData.Configured()
 }
 
 type yamlPipeTo struct {
@@ -36,6 +36,10 @@ type yamlPipeTo struct {
 	PrivateKeyData string       `yaml:"private_key_data,omitempty"`
 	KnownHosts     listOrString `yaml:"known_hosts,omitempty"`
 	KnownHostsData listOrString `yaml:"known_hosts_data,omitempty"`
+}
+
+func (t yamlPipeTo) hasPrivateKey() bool {
+	return t.PrivateKey != "" || t.PrivateKeyData != ""
 }
 
 type listOrString struct {

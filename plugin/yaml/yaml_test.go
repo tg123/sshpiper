@@ -9,6 +9,8 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/tg123/sshpiper/libplugin"
+	"github.com/tg123/sshpiper/libplugin/skel"
 	"github.com/urfave/cli/v2"
 	"gopkg.in/yaml.v3"
 )
@@ -302,6 +304,46 @@ func TestMatchConnRegex(t *testing.T) {
 	}
 	if privateKeyWrapper.Host(conn) != "example.com:22" {
 		t.Fatalf("Unexpected host %q", privateKeyWrapper.Host(conn))
+	}
+}
+
+func TestPasswordRouting(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		fromFields  string
+		to          yamlPipeTo
+		wantMethods []string
+	}{
+		{"passthrough", "", yamlPipeTo{}, []string{"password"}},
+		{"key file requires verification", "", yamlPipeTo{PrivateKey: "unused"}, nil},
+		{"inline key requires verification", "", yamlPipeTo{PrivateKeyData: "unused"}, nil},
+		{"empty keys are not passthrough", `authorized_keys: ""`, yamlPipeTo{}, []string{"publickey"}},
+		{"empty CA list is not passthrough", `trusted_user_ca_keys_data: []`, yamlPipeTo{}, []string{"publickey"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var from yamlPipeFrom
+			if err := yaml.Unmarshal([]byte("username: alice\n"+tc.fromFields), &from); err != nil {
+				t.Fatal(err)
+			}
+			tc.to.Host = "example.test"
+			pipe := &skelpipeWrapper{config: &piperConfig{}, pipe: &yamlPipe{From: []yamlPipeFrom{from}, To: tc.to}}
+			p := skel.NewSkelPlugin(func(libplugin.ConnMetadata) ([]skel.SkelPipe, error) {
+				return []skel.SkelPipe{pipe}, nil
+			})
+			conn := fakeConn{user: "alice"}
+			methods, err := p.SupportedMethods(conn)
+			if err != nil || !slices.Equal(methods, tc.wantMethods) {
+				t.Fatalf("methods = %v, err = %v; want %v", methods, err, tc.wantMethods)
+			}
+			up, err := p.PasswordCallback(conn, []byte("client-password"))
+			if !slices.Contains(tc.wantMethods, "password") {
+				if err == nil || up != nil {
+					t.Fatal("password callback must reject this route")
+				}
+			} else if err != nil || up.GetPassword().GetPassword() != "client-password" {
+				t.Fatalf("expected original password to be forwarded, err = %v", err)
+			}
+		})
 	}
 }
 

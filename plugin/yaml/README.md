@@ -28,6 +28,7 @@ sshpiperd yaml --config /path/to/sshpiperd.yaml
 ```
 --config value   path to yaml config file [$SSHPIPERD_YAML_CONFIG]
 --no-check-perm  disable 0400 checking (default: false) [$SSHPIPERD_YAML_NOCHECKPERM]
+--plain-authorized-keys  only match authorized_keys entries without options (default: false) [$SSHPIPERD_YAML_PLAIN_AUTHORIZED_KEYS]
 ```
 
 **NOTE:** If you use this plugin with Docker Compose and a data volume where the ownership is root, you'll need to correct that ownership UID to `1000` to match the container user. Alternatively [run the container user as `root`](https://github.com/tg123/sshpiper/issues/562).
@@ -40,7 +41,9 @@ sshpiperd yaml --config /path/to/sshpiperd.yaml
 
 ### Password authentication
 
-When no alternative authentication methods are provided (_`from.authorized_keys` or `from.trusted_ca_user_keys`_), `sshpiperd` will prompt the downstream client for a password to authenticate.
+With no downstream authorized keys or trusted user CA and no upstream private key, `sshpiperd` forwards the client's password unchanged. The upstream SSH server verifies it.
+
+If `to.private_key` or `to.private_key_data` is set, each `from` entry must authenticate the client with authorized keys or a trusted user CA. Explicitly empty key or CA fields do not enable password passthrough.
 
 ```yaml
 # yaml-language-server: $schema=https://raw.githubusercontent.com/tg123/sshpiper/master/plugin/yaml/schema.json
@@ -77,7 +80,7 @@ pipes:
 
 ### SSH keys
 
-- **`from.authorized_keys`:** A single file path or a list of file paths in the standard `authorized_keys` format for downstream clients to trust by their public keys.
+- **`from.authorized_keys`:** A single file path or a list of file paths in the standard `authorized_keys` format for downstream clients to trust by their public keys. For key types recognized by `x/crypto/ssh`, including ML-DSA, the plugin matches the key without enforcing OpenSSH options such as `from=` or `command=`. Use a separate key list if sshd relies on those restrictions.
 - **`to.private_key`:** The private key for connecting to your upstream server.
 
 **Caveats:**

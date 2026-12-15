@@ -33,6 +33,8 @@ most parameters are the same as in [yaml](../yaml/)
 
 A full sample can be found [here](sample.yaml)
 
+For password passthrough, leave `spec.to.private_key_secret` and `spec.to.password_secret` unset and kubectl-exec disabled. The upstream SSH server verifies the client's password. If a pipe uses either Secret or the exec bridge, each `from` entry must verify the client with authorized keys or `htpasswd_data` / `htpasswd_file`. Entries without a verifier are skipped.
+
 `Pipe` annotations can enable kubectl exec bridge mode (for pods without sshd):
 
 - `sshpiper.com/kubectl_exec_cmd: "true"` (or `kubectl_exec_cmd`) enables kubectl-exec upstream mode.

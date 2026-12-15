@@ -4,10 +4,14 @@ import (
 	"encoding/base64"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/tg123/sshpiper/libplugin"
+	"github.com/tg123/sshpiper/libplugin/skel"
 	piperv1beta1 "github.com/tg123/sshpiper/plugin/kubernetes/apis/sshpiper/v1beta1"
+	"golang.org/x/crypto/bcrypt"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
@@ -21,6 +25,68 @@ func (f fakeConn) User() string        { return f.user }
 func (fakeConn) RemoteAddr() string    { return "" }
 func (fakeConn) UniqueID() string      { return "" }
 func (fakeConn) GetMeta(string) string { return "" }
+
+func TestPasswordRouting(t *testing.T) {
+	hash, err := bcrypt.GenerateFromPassword([]byte("client-password"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "upstream", Namespace: "default"},
+		Data:       map[string][]byte{"password": []byte("upstream-password")},
+	}
+	secretRef := corev1.LocalObjectReference{Name: secret.Name}
+	client := fake.NewClientset(secret)
+	for _, tc := range []struct {
+		name         string
+		to           piperv1beta1.ToSpec
+		exec         bool
+		htpasswd     string
+		wantPassword string
+	}{
+		{"passthrough", piperv1beta1.ToSpec{}, false, "", "client-password"},
+		{"key requires verifier", piperv1beta1.ToSpec{PrivateKeySecret: secretRef}, false, "", ""},
+		{"password override requires verifier", piperv1beta1.ToSpec{PasswordSecret: secretRef}, false, "", ""},
+		{"exec requires verifier", piperv1beta1.ToSpec{}, true, "", ""},
+		{"verified password override", piperv1beta1.ToSpec{PasswordSecret: secretRef}, false, "alice:" + string(hash), "upstream-password"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.to.Host = "example.test"
+			pipe := &piperv1beta1.Pipe{
+				ObjectMeta: metav1.ObjectMeta{Namespace: secret.Namespace},
+				Spec: piperv1beta1.PipeSpec{
+					From: []piperv1beta1.FromSpec{{Username: "alice", HtpasswdData: tc.htpasswd}},
+					To:   tc.to,
+				},
+			}
+			if tc.exec {
+				pipe.Annotations = map[string]string{"sshpiper.com/kubectl_exec_cmd": "true"}
+			}
+			w := &skelpipeWrapper{plugin: &plugin{k8sclient: client.CoreV1()}, pipe: pipe}
+			p := skel.NewSkelPlugin(func(libplugin.ConnMetadata) ([]skel.SkelPipe, error) {
+				return []skel.SkelPipe{w}, nil
+			})
+			conn := fakeConn{user: "alice"}
+			methods, err := p.SupportedMethods(conn)
+			if err != nil || slices.Contains(methods, "password") != (tc.wantPassword != "") {
+				t.Fatalf("unexpected methods %v, err = %v", methods, err)
+			}
+			up, err := p.PasswordCallback(conn, []byte("client-password"))
+			if tc.wantPassword == "" {
+				if err == nil || up != nil {
+					t.Fatal("password callback must reject this route")
+				}
+			} else if err != nil || up.GetPassword().GetPassword() != tc.wantPassword {
+				t.Fatalf("unexpected upstream password mapping, err = %v", err)
+			}
+			if tc.htpasswd != "" {
+				if up, err := p.PasswordCallback(conn, []byte("wrong")); err == nil || up != nil {
+					t.Fatal("a nonmatching htpasswd entry must not allow an upstream password override")
+				}
+			}
+		})
+	}
+}
 
 func TestLoadStringAndFile(t *testing.T) {
 	tmp := t.TempDir()

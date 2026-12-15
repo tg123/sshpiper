@@ -129,11 +129,9 @@ func loadFromSnapctl() map[string][][]string {
 	}
 
 	{
-		v, _ := get("sshpiperd.server-key")
+		v, _ := get("sshpiperd.server-key-dir")
 		if v == "" {
-			v = "ssh_host_ed25519_key"
-			file := path.Join(commondir, v)
-			flags["sshpiperd"] = append(flags["sshpiperd"], []string{"server-key", file})
+			flags["sshpiperd"] = append(flags["sshpiperd"], []string{"server-key-dir", commondir})
 		}
 	}
 
