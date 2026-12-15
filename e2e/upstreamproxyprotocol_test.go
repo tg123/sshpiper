@@ -152,7 +152,10 @@ func startProxyProtocolUpstream(t *testing.T) (string, <-chan *proxyHeader, func
 				}
 				defer up.Close()
 
-				go func() { _, _ = io.Copy(up, r) }()
+				go func() {
+					defer up.Close()
+					_, _ = io.Copy(up, r)
+				}()
 				_, _ = io.Copy(down, up)
 			}(conn)
 		}
