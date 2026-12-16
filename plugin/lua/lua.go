@@ -19,17 +19,66 @@ import (
 const (
 	luaModulePattern     = "?.lua"
 	luaModuleInitPattern = "?/init.lua"
+	maxIdleLuaStates     = 32
 )
 
 type luaPlugin struct {
 	ScriptPath  string
 	SearchPath  string
-	statePool   *sync.Pool
+	statePool   *luaStatePool
 	sharedState *lua.LState
 	stateMu     sync.Mutex
 	mu          sync.RWMutex       // protects script reloading
 	reloadMu    sync.Mutex         // prevents concurrent reloads
 	cancelFunc  context.CancelFunc // for cleanup
+}
+
+type luaStatePool struct {
+	mu     sync.Mutex
+	states []*lua.LState
+}
+
+func (p *luaStatePool) get() *lua.LState {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if len(p.states) == 0 {
+		return nil
+	}
+
+	last := len(p.states) - 1
+	L := p.states[last]
+	p.states[last] = nil
+	p.states = p.states[:last]
+	return L
+}
+
+func (p *luaStatePool) put(L *lua.LState) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if len(p.states) >= maxIdleLuaStates {
+		return false
+	}
+	p.states = append(p.states, L)
+	return true
+}
+
+func (p *luaStatePool) close() {
+	p.mu.Lock()
+	states := p.states
+	p.states = nil
+	p.mu.Unlock()
+
+	for _, L := range states {
+		L.Close()
+	}
+}
+
+func (p *luaStatePool) len() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.states)
 }
 
 func newLuaPlugin() *luaPlugin {
@@ -96,9 +145,8 @@ func (p *luaPlugin) CreateConfig() (*libplugin.SshPiperPluginConfig, error) {
 		return nil, fmt.Errorf("no callbacks defined in Lua script (must define at least one of: %s)", strings.Join(names, ", "))
 	}
 
-	// Reuse the primed state so globals (counters, etc.) stay consistent
-	// across callbacks.
-	// Initialize state pool for reload paths and legacy callers.
+	// Keep the primed state for shared callbacks and initialize isolated states
+	// for keyboard-interactive callbacks.
 	p.initPool()
 
 	// Reuse the primed state so globals (counters, etc.) stay consistent
@@ -108,7 +156,7 @@ func (p *luaPlugin) CreateConfig() (*libplugin.SshPiperPluginConfig, error) {
 	return config, nil
 }
 
-// getLuaState gets a Lua state from the pool
+// getLuaState gets the shared Lua state for callbacks that do not wait on the client.
 func (p *luaPlugin) getLuaState() (*lua.LState, error) {
 	p.stateMu.Lock()
 	if p.sharedState != nil {
@@ -116,24 +164,51 @@ func (p *luaPlugin) getLuaState() (*lua.LState, error) {
 	}
 	p.stateMu.Unlock()
 
-	v := p.statePool.Get()
-	if v == nil {
-		return nil, fmt.Errorf("failed to get Lua state from pool")
-	}
-	L, ok := v.(*lua.LState)
-	if !ok || L == nil {
-		return nil, fmt.Errorf("invalid Lua state in pool")
-	}
-	return L, nil
+	_, L, err := p.getPooledLuaState()
+	return L, err
 }
 
-// putLuaState returns a Lua state to the pool
+// putLuaState releases a state acquired by getLuaState.
 func (p *luaPlugin) putLuaState(L *lua.LState) {
 	if p.sharedState != nil {
 		p.stateMu.Unlock()
 		return
 	}
-	p.statePool.Put(L)
+	L.Close()
+}
+
+func (p *luaPlugin) getPooledLuaState() (*luaStatePool, *lua.LState, error) {
+	p.mu.RLock()
+	pool := p.statePool
+	scriptPath := p.ScriptPath
+	if pool == nil {
+		p.mu.RUnlock()
+		return nil, nil, fmt.Errorf("lua state pool is not initialized")
+	}
+	L := pool.get()
+	p.mu.RUnlock()
+
+	if L != nil {
+		return pool, L, nil
+	}
+
+	L, err := p.newStateWithScriptPath(scriptPath)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to create Lua state: %w", err)
+	}
+	return pool, L, nil
+}
+
+func (p *luaPlugin) putPooledLuaState(pool *luaStatePool, L *lua.LState, reusable bool) {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+
+	if reusable && pool == p.statePool {
+		if pool.put(L) {
+			return
+		}
+	}
+	L.Close()
 }
 
 // redirectPrint redirects Lua print() to Go log.Info
@@ -152,26 +227,12 @@ func (p *luaPlugin) redirectPrint(L *lua.LState) {
 	}))
 }
 
-// initPool initializes the Lua state pool with the New function
+// initPool initializes the pool used by keyboard-interactive callbacks.
 func (p *luaPlugin) initPool() {
-	p.statePool = &sync.Pool{
-		New: func() interface{} {
-			// Get current script path for state creation
-			p.mu.RLock()
-			scriptPath := p.ScriptPath
-			p.mu.RUnlock()
-
-			L, err := p.newStateWithScriptPath(scriptPath)
-			if err != nil {
-				slog.Error("failed to load lua script in pool", "error", err)
-				return nil
-			}
-			return L
-		},
-	}
+	p.statePool = &luaStatePool{}
 }
 
-// reloadScript reloads the Lua script by draining and repopulating the pool
+// reloadScript reloads the Lua script and retires the current state pool.
 func (p *luaPlugin) reloadScript() error {
 	p.reloadMu.Lock()
 	defer p.reloadMu.Unlock()
@@ -195,16 +256,8 @@ func (p *luaPlugin) reloadScript() error {
 	oldPool := p.statePool
 	p.initPool()
 
-	// Close all states in the old pool synchronously before returning
-	// This ensures old states aren't returned after reload
-	for {
-		v := oldPool.Get()
-		if v == nil {
-			break
-		}
-		if L, ok := v.(*lua.LState); ok && L != nil {
-			L.Close()
-		}
+	if oldPool != nil {
+		oldPool.close()
 	}
 
 	slog.Info("lua script reloaded successfully")
@@ -654,11 +707,14 @@ func (p *luaPlugin) handleNoAuth(conn libplugin.ConnMetadata) (*libplugin.Upstre
 
 // handleKeyboardInteractive is called when a user tries keyboard-interactive authentication
 func (p *luaPlugin) handleKeyboardInteractive(conn libplugin.ConnMetadata, client libplugin.KeyboardInteractiveChallenge) (*libplugin.Upstream, error) {
-	L, err := p.getLuaState()
+	pool, L, err := p.getPooledLuaState()
 	if err != nil {
 		return nil, err
 	}
-	defer p.putLuaState(L)
+	reusable := false
+	defer func() {
+		p.putPooledLuaState(pool, L, reusable)
+	}()
 
 	// Create a table with connection metadata
 	connTable := p.createConnTable(L, conn)
@@ -710,6 +766,7 @@ func (p *luaPlugin) handleKeyboardInteractive(conn libplugin.ConnMetadata, clien
 		return nil, err
 	}
 
+	reusable = true
 	slog.Info("routing user (keyboard-interactive)", "user", conn.User(), "upstream", upstream.Uri)
 	return upstream, nil
 }

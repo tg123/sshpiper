@@ -8,7 +8,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	lua "github.com/yuin/gopher-lua"
 )
@@ -285,6 +287,278 @@ end
 		if err := <-errors; err != nil {
 			t.Errorf("Goroutine failed: %v", err)
 		}
+	}
+}
+
+func TestLuaPluginKeyboardInteractiveDoesNotBlockSharedState(t *testing.T) {
+	tmpDir := t.TempDir()
+	scriptPath := filepath.Join(tmpDir, "concurrent.lua")
+	script := `
+function sshpiper_on_password(conn, password)
+    return {
+        host = "localhost:2222",
+        username = conn.sshpiper_user,
+        password = "secret",
+    }
+end
+
+function sshpiper_on_keyboard_interactive(conn, challenge)
+    local answer, err = challenge(conn.sshpiper_user, "", "Response:", true)
+    if err then
+        return nil
+    end
+    return {
+        host = "localhost:2222",
+        username = conn.sshpiper_user,
+        password = "secret",
+    }
+end
+`
+	if err := os.WriteFile(scriptPath, []byte(script), 0o644); err != nil {
+		t.Fatalf("Failed to create test script: %v", err)
+	}
+
+	plugin := &luaPlugin{ScriptPath: scriptPath}
+	config, err := plugin.CreateConfig()
+	if err != nil {
+		t.Fatalf("Failed to create config: %v", err)
+	}
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	defer releaseOnce.Do(func() { close(release) })
+
+	kbdDone := make(chan error, 1)
+	go func() {
+		_, err := config.KeyboardInteractiveCallback(
+			&mockConnMetadata{username: "keyboard"},
+			func(_, _, _ string, _ bool) (string, error) {
+				close(entered)
+				<-release
+				return "answer", nil
+			},
+		)
+		kbdDone <- err
+	}()
+
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("keyboard-interactive callback did not enter challenge")
+	}
+
+	passwordDone := make(chan error, 1)
+	go func() {
+		_, err := config.PasswordCallback(
+			&mockConnMetadata{username: "password"},
+			[]byte("secret"),
+		)
+		passwordDone <- err
+	}()
+
+	select {
+	case err := <-passwordDone:
+		if err != nil {
+			t.Fatalf("password callback failed: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("password callback blocked behind keyboard-interactive challenge")
+	}
+
+	releaseOnce.Do(func() { close(release) })
+	if err := <-kbdDone; err != nil {
+		t.Fatalf("keyboard-interactive callback failed: %v", err)
+	}
+}
+
+func TestLuaPluginKeyboardInteractiveSessionsRunConcurrently(t *testing.T) {
+	tmpDir := t.TempDir()
+	scriptPath := filepath.Join(tmpDir, "concurrent.lua")
+	script := `
+function sshpiper_on_keyboard_interactive(conn, challenge)
+    local answer, err = challenge(conn.sshpiper_user, "", "Response:", true)
+    if err then
+        return nil
+    end
+    return {
+        host = "localhost:2222",
+        username = conn.sshpiper_user,
+        password = "secret",
+    }
+end
+`
+	if err := os.WriteFile(scriptPath, []byte(script), 0o644); err != nil {
+		t.Fatalf("Failed to create test script: %v", err)
+	}
+
+	plugin := &luaPlugin{ScriptPath: scriptPath}
+	config, err := plugin.CreateConfig()
+	if err != nil {
+		t.Fatalf("Failed to create config: %v", err)
+	}
+
+	entered := []chan struct{}{make(chan struct{}), make(chan struct{})}
+	release := []chan struct{}{make(chan struct{}), make(chan struct{})}
+	var releaseOnce [2]sync.Once
+	defer func() {
+		for i := range release {
+			releaseOnce[i].Do(func() { close(release[i]) })
+		}
+	}()
+
+	done := make(chan error, len(entered))
+	for i := range entered {
+		go func(i int) {
+			_, err := config.KeyboardInteractiveCallback(
+				&mockConnMetadata{username: fmt.Sprintf("keyboard-%d", i)},
+				func(_, _, _ string, _ bool) (string, error) {
+					close(entered[i])
+					<-release[i]
+					return "answer", nil
+				},
+			)
+			done <- err
+		}(i)
+	}
+
+	for i := range entered {
+		select {
+		case <-entered[i]:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("keyboard-interactive callback %d did not enter challenge", i)
+		}
+	}
+
+	for i := range release {
+		releaseOnce[i].Do(func() { close(release[i]) })
+	}
+	for range entered {
+		if err := <-done; err != nil {
+			t.Fatalf("keyboard-interactive callback failed: %v", err)
+		}
+	}
+}
+
+func TestLuaPluginKeyboardInteractiveFailureDiscardsState(t *testing.T) {
+	tmpDir := t.TempDir()
+	scriptPath := filepath.Join(tmpDir, "failure.lua")
+	script := `
+challenge_calls = 0
+
+function sshpiper_on_keyboard_interactive(conn, challenge)
+    challenge_calls = challenge_calls + 1
+    local answer, err = challenge(conn.sshpiper_user, "", "Response:", true)
+    if err or challenge_calls > 1 then
+        return nil
+    end
+    return {
+        host = "localhost:2222",
+        username = conn.sshpiper_user,
+        password = "secret",
+    }
+end
+`
+	if err := os.WriteFile(scriptPath, []byte(script), 0o644); err != nil {
+		t.Fatalf("Failed to create test script: %v", err)
+	}
+
+	plugin := &luaPlugin{ScriptPath: scriptPath}
+	config, err := plugin.CreateConfig()
+	if err != nil {
+		t.Fatalf("Failed to create config: %v", err)
+	}
+
+	_, err = config.KeyboardInteractiveCallback(
+		&mockConnMetadata{username: "first"},
+		func(_, _, _ string, _ bool) (string, error) {
+			return "", errors.New("challenge failed")
+		},
+	)
+	if err == nil {
+		t.Fatal("expected keyboard-interactive callback to fail")
+	}
+	if got := plugin.statePool.len(); got != 0 {
+		t.Fatalf("failed callback state returned to pool; size = %d", got)
+	}
+
+	upstream, err := config.KeyboardInteractiveCallback(
+		&mockConnMetadata{username: "second"},
+		func(_, _, _ string, _ bool) (string, error) {
+			return "answer", nil
+		},
+	)
+	if err != nil {
+		t.Fatalf("callback after failure failed: %v", err)
+	}
+	if upstream.UserName != "second" {
+		t.Fatalf("unexpected upstream username: %s", upstream.UserName)
+	}
+}
+
+func TestLuaPluginKeyboardInteractiveStateClosedAfterReload(t *testing.T) {
+	tmpDir := t.TempDir()
+	scriptPath := filepath.Join(tmpDir, "reload.lua")
+	script := `
+function sshpiper_on_keyboard_interactive(conn, challenge)
+    local answer, err = challenge(conn.sshpiper_user, "", "Response:", true)
+    if err then
+        return nil
+    end
+    return {
+        host = "localhost:2222",
+        username = conn.sshpiper_user,
+        password = "secret",
+    }
+end
+`
+	if err := os.WriteFile(scriptPath, []byte(script), 0o644); err != nil {
+		t.Fatalf("Failed to create test script: %v", err)
+	}
+
+	plugin := &luaPlugin{ScriptPath: scriptPath}
+	config, err := plugin.CreateConfig()
+	if err != nil {
+		t.Fatalf("Failed to create config: %v", err)
+	}
+
+	oldPool := plugin.statePool
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		_, err := config.KeyboardInteractiveCallback(
+			&mockConnMetadata{username: "keyboard"},
+			func(_, _, _ string, _ bool) (string, error) {
+				close(entered)
+				<-release
+				return "answer", nil
+			},
+		)
+		done <- err
+	}()
+
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		close(release)
+		t.Fatal("keyboard-interactive callback did not enter challenge")
+	}
+
+	if err := plugin.reloadScript(); err != nil {
+		close(release)
+		t.Fatalf("reload failed: %v", err)
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatalf("callback after reload failed: %v", err)
+	}
+
+	if plugin.statePool == oldPool {
+		t.Fatal("reload did not replace Lua state pool")
+	}
+	if got := oldPool.len(); got != 0 {
+		t.Fatalf("checked-out state returned to retired pool; size = %d", got)
 	}
 }
 
