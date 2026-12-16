@@ -45,6 +45,7 @@ func (cp *ChainPlugins) onNextPlugin(challengeCtx ssh.ChallengeContext, upstream
 		return fmt.Errorf("no more plugins")
 	}
 
+	chain.pendingKey = nil
 	chain.current++
 	return nil
 }
@@ -140,6 +141,14 @@ func (cp *ChainPlugins) InstallPiperConfig(config *GrpcPluginConfig) error {
 			return nil, fmt.Errorf("publickey auth callback is not implemented")
 		}
 		return cur.PublicKeyCallback(conn, key, challengeCtx)
+	}
+
+	config.VerifiedPublicKeyCallback = func(conn ssh.ConnMetadata, key ssh.PublicKey, challengeCtx ssh.ChallengeContext) (*ssh.Upstream, error) {
+		cur := cp.pluginsCallback[challengeCtx.(*chainConnMeta).current]
+		if cur.VerifiedPublicKeyCallback == nil {
+			return nil, fmt.Errorf("verified publickey auth callback is not implemented")
+		}
+		return cur.VerifiedPublicKeyCallback(conn, key, challengeCtx)
 	}
 
 	config.KeyboardInteractiveCallback = func(conn ssh.ConnMetadata, client ssh.KeyboardInteractiveChallenge, challengeCtx ssh.ChallengeContext) (*ssh.Upstream, error) {

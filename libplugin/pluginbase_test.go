@@ -2,9 +2,53 @@ package libplugin
 
 import (
 	"os"
+	"slices"
 	"testing"
 	"time"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
+
+func TestVerifiedPublicKeyCallbackRequiresPolicy(t *testing.T) {
+	config := SshPiperPluginConfig{
+		VerifiedPublicKeyCallback: func(ConnMetadata, []byte) (*Upstream, error) { return nil, nil },
+	}
+	if _, err := NewFromGrpc(config, grpc.NewServer(), nil); err == nil {
+		t.Fatal("accepted a verified callback without a policy callback")
+	}
+}
+
+func TestPublicKeyAuthVerifiedOptIn(t *testing.T) {
+	route := &Upstream{Uri: "tcp://upstream:22"}
+	s := &server{config: SshPiperPluginConfig{
+		PublicKeyCallback: func(ConnMetadata, []byte) (*Upstream, error) { return route, nil },
+	}}
+	req := &PublicKeyAuthRequest{Meta: &ConnMeta{UserName: "alice"}, PublicKey: []byte("key")}
+	callbacks, err := s.ListCallbacks(t.Context(), &ListCallbackRequest{})
+	if err != nil || !slices.Equal(callbacks.Callbacks, []string{"PublicKeyAuth"}) {
+		t.Fatalf("legacy callbacks: %v, %v", callbacks, err)
+	}
+	if resp, err := s.PublicKeyAuth(t.Context(), req); err != nil || resp.GetUpstream() != route {
+		t.Fatalf("legacy route: %v, %v", resp, err)
+	}
+	if _, err := s.PublicKeyAuthVerified(t.Context(), req); status.Code(err) != codes.Unimplemented {
+		t.Fatalf("unregistered verified callback: %v", err)
+	}
+
+	s.config.VerifiedPublicKeyCallback = func(ConnMetadata, []byte) (*Upstream, error) { return nil, nil }
+	callbacks, err = s.ListCallbacks(t.Context(), &ListCallbackRequest{})
+	if err != nil || !slices.Contains(callbacks.Callbacks, "PublicKeyAuthVerified") {
+		t.Fatalf("verified callbacks: %v, %v", callbacks, err)
+	}
+	if resp, err := s.PublicKeyAuth(t.Context(), req); err != nil || resp.GetUpstream() != nil {
+		t.Fatalf("policy should omit the route: %v, %v", resp, err)
+	}
+	if _, err := s.PublicKeyAuthVerified(t.Context(), req); status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("missing verified route: %v", err)
+	}
+}
 
 func TestNewFromStdioRedirectsStdoutToLogger(t *testing.T) {
 	originalStdin := os.Stdin
