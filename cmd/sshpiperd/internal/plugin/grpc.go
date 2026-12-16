@@ -41,10 +41,11 @@ type GrpcPlugin struct {
 	connClient         connovergrpc.ConnOverGrpcClient
 	remotesignerClient grpcsigner.SignerClient
 
-	hasNewConnectionCallback bool
-	hasCreateConnCallback    bool
-	hasVerifyHostKeyCallback bool
-	allowedMethod            map[string]bool
+	hasNewConnectionCallback     bool
+	hasCreateConnCallback        bool
+	hasVerifyHostKeyCallback     bool
+	hasVerifiedPublicKeyCallback bool
+	allowedMethod                map[string]bool
 }
 
 func DialGrpc(conn *grpc.ClientConn) (*GrpcPlugin, error) {
@@ -108,14 +109,16 @@ func (g *GrpcPlugin) InstallPiperConfig(config *GrpcPluginConfig) error {
 				return u, err
 			}
 		case "PublicKeyAuth":
-			config.PublicKeyCallback = func(conn ssh.ConnMetadata, key ssh.PublicKey, challengeCtx ssh.ChallengeContext) (*ssh.Upstream, error) {
-				slog.Debug("downstream is sending public key auth", "downstream", conn.RemoteAddr().String(), "username", conn.User())
-				u, err := g.PublicKeyCallback(conn, key, challengeCtx)
+			config.PublicKeyCallback = g.PublicKeyCallback
+			config.VerifiedPublicKeyCallback = func(conn ssh.ConnMetadata, key ssh.PublicKey, challengeCtx ssh.ChallengeContext) (*ssh.Upstream, error) {
+				u, err := g.VerifiedPublicKeyCallback(conn, key, challengeCtx)
 				if err != nil {
 					slog.Error("cannot create upstream with public key auth", "downstream", conn.RemoteAddr().String(), "username", conn.User(), "error", err)
 				}
 				return u, err
 			}
+		case "PublicKeyAuthVerified":
+			g.hasVerifiedPublicKeyCallback = true
 		case "KeyboardInteractiveAuth":
 			config.KeyboardInteractiveCallback = func(conn ssh.ConnMetadata, challenge ssh.KeyboardInteractiveChallenge, challengeCtx ssh.ChallengeContext) (*ssh.Upstream, error) {
 				slog.Debug("downstream is sending keyboard interactive auth", "downstream", conn.RemoteAddr().String(), "username", conn.User())
@@ -145,6 +148,10 @@ func (g *GrpcPlugin) InstallPiperConfig(config *GrpcPluginConfig) error {
 		}
 	}
 
+	if g.hasVerifiedPublicKeyCallback && config.PublicKeyCallback == nil {
+		return errors.New("PublicKeyAuthVerified requires PublicKeyAuth")
+	}
+
 	return nil
 }
 
@@ -155,11 +162,22 @@ func (g *GrpcPlugin) CreatePiperConfig() (*GrpcPluginConfig, error) {
 
 type PluginConnMeta struct {
 	libplugin.ConnMeta
+	pendingKey *pendingPublicKey
+
 	// Env is the optional set of environment variables a plugin asked
 	// the daemon to inject into the upstream session via
 	// libplugin.Upstream.Env. Populated by createUpstream; consumed by
 	// the daemon when wiring the env-injection hook on the PiperConn.
 	Env map[string]string
+}
+
+// Authentication callbacks are serial per connection. Keep only the last
+// accepted candidate, matching the SSH server's one-entry public key cache.
+type pendingPublicKey struct {
+	plugin   *GrpcPlugin
+	user     string
+	key      []byte
+	upstream *libplugin.Upstream
 }
 
 // ChallengedUsername implements ssh.ChallengeContext
@@ -486,16 +504,53 @@ func (g *GrpcPlugin) PasswordCallback(conn ssh.ConnMetadata, password []byte, ch
 }
 
 func (g *GrpcPlugin) PublicKeyCallback(conn ssh.ConnMetadata, key ssh.PublicKey, challengeCtx ssh.ChallengeContext) (*ssh.Upstream, error) {
-	meta := toMeta(challengeCtx, conn)
+	meta := challengeCtx.Meta().(*PluginConnMeta)
+	meta.pendingKey = nil
+	wireKey := key.Marshal()
 	reply, err := g.client.PublicKeyAuth(context.Background(), &libplugin.PublicKeyAuthRequest{
-		Meta:      meta,
-		PublicKey: key.Marshal(),
+		Meta:      toMeta(challengeCtx, conn),
+		PublicKey: wireKey,
 	})
 	if err != nil {
+		slog.Debug("public key policy rejected", "downstream", conn.RemoteAddr().String(), "username", conn.User(), "error", err)
 		return nil, err
 	}
 
-	return g.createUpstream(conn, challengeCtx, reply.Upstream)
+	pending := &pendingPublicKey{plugin: g, user: conn.User(), key: wireKey}
+	if !g.hasVerifiedPublicKeyCallback {
+		pending.upstream = reply.GetUpstream()
+		if pending.upstream == nil {
+			return nil, errors.New("PublicKeyAuth returned no upstream")
+		}
+	}
+	meta.pendingKey = pending
+	return nil, nil
+}
+
+func (g *GrpcPlugin) VerifiedPublicKeyCallback(conn ssh.ConnMetadata, key ssh.PublicKey, challengeCtx ssh.ChallengeContext) (*ssh.Upstream, error) {
+	meta := challengeCtx.Meta().(*PluginConnMeta)
+	pending := meta.pendingKey
+	meta.pendingKey = nil
+	if pending == nil || pending.plugin != g || pending.user != conn.User() || !bytes.Equal(pending.key, key.Marshal()) {
+		return nil, errors.New("verified public key does not match pending policy decision")
+	}
+
+	upstream := pending.upstream
+	if g.hasVerifiedPublicKeyCallback {
+		reply, err := g.client.PublicKeyAuthVerified(context.Background(), &libplugin.PublicKeyAuthRequest{
+			Meta:      toMeta(challengeCtx, conn),
+			PublicKey: pending.key,
+		})
+		if err != nil {
+			return nil, err
+		}
+		upstream = reply.GetUpstream()
+		if upstream == nil {
+			return nil, errors.New("PublicKeyAuthVerified returned no upstream")
+		}
+	}
+
+	return g.createUpstream(conn, challengeCtx, upstream)
 }
 
 func (g *GrpcPlugin) KeyboardInteractiveCallback(conn ssh.ConnMetadata, client ssh.KeyboardInteractiveChallenge, challengeCtx ssh.ChallengeContext) (*ssh.Upstream, error) {
