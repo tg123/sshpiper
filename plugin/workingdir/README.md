@@ -104,6 +104,13 @@ for example:
 /var/sshpiper/username/totp
 ```
 
+Each keyboard-interactive request prompts for one code. A wrong or already used
+code fails the request. After five failures for the same username in a rolling
+five-minute window, no more codes are checked until the oldest failure expires.
+An accepted code cannot be reused while it is valid. These limits apply across
+connections to the same workingdir plugin process; they reset on restart and
+are not shared between instances.
+
 ## FAQ
 
  * Q: Why sshpiperd still asks for password even I disabled password auth in upstream (different behavior from `v0`)

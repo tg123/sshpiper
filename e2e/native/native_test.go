@@ -257,7 +257,7 @@ func dialPiper(t *testing.T, address string, signer ssh.Signer, password string)
 	return dialPiperAs(t, address, signer, "user", ssh.Password(password))
 }
 
-func dialPiperAs(t *testing.T, address string, signer ssh.Signer, user string, auth ssh.AuthMethod) (*ssh.Client, error) {
+func dialPiperAs(t *testing.T, address string, signer ssh.Signer, user string, auth ...ssh.AuthMethod) (*ssh.Client, error) {
 	t.Helper()
 	conn, err := net.DialTimeout("tcp", address, waitTimeout)
 	if err != nil {
@@ -269,7 +269,7 @@ func dialPiperAs(t *testing.T, address string, signer ssh.Signer, user string, a
 	}
 	c, channels, requests, err := ssh.NewClientConn(conn, address, &ssh.ClientConfig{
 		User:            user,
-		Auth:            []ssh.AuthMethod{auth},
+		Auth:            auth,
 		HostKeyCallback: ssh.FixedHostKey(signer.PublicKey()),
 	})
 	if err != nil {

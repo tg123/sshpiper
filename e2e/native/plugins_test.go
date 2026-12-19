@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pquerna/otp/totp"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -130,6 +131,32 @@ func testWorkingdir(t *testing.T, s *nativeSuite) {
 	s.route(t, address, "alias")
 	_, err := dialPiperAs(t, address, s.signer, "missing", ssh.Password("pass"))
 	requireAuthenticationFailure(t, err)
+
+	t.Run("totp", func(t *testing.T) {
+		key, err := totp.Generate(totp.GenerateOpts{Issuer: "sshpiper-test", AccountName: "alias"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeFixture(t, filepath.Join(userDir, "totp"), key.Secret()+"\n")
+		address := s.start(t, append(args, "--check-totp")...).waitReady(t)
+		code, err := totp.GenerateCode(key.Secret(), time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		challenge := ssh.KeyboardInteractive(func(_, _ string, questions []string, echo []bool) ([]string, error) {
+			if len(questions) != 1 || len(echo) != 1 || echo[0] {
+				return nil, errors.New("expected a single non-echoing code prompt")
+			}
+			return []string{code}, nil
+		})
+		client, err := dialPiperAs(t, address, s.signer, "alias", challenge, ssh.Password("pass"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		runWhoami(t, client)
+		_, err = dialPiperAs(t, address, s.signer, "alias", challenge, ssh.Password("pass"))
+		requireAuthenticationFailure(t, err)
+	})
 }
 
 func testYAML(t *testing.T, s *nativeSuite) {
