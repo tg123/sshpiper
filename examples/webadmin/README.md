@@ -27,12 +27,13 @@ Password is `pass`. The session will appear in the admin console's
 
 ## OAuth2 Proxy: viewers and admins
 
-The optional Compose overlay puts [OAuth2 Proxy](https://oauth2-proxy.github.io/oauth2-proxy/)
-in front of the same dashboard. Both `sshpiper-viewers` and `sshpiper-admins`
+The optional Compose overlay uses [OAuth2 Proxy](https://oauth2-proxy.github.io/oauth2-proxy/)
+to terminate HTTPS and handle browser login. It forwards requests to web admin
+over HTTP on the shared container loopback interface. Both `sshpiper-viewers` and `sshpiper-admins`
 can list and watch sessions; only `sshpiper-admins` can terminate them.
 
 1. Register a **dedicated OIDC client** with callback
-   `http://localhost:8080/oauth2/callback`. Configure the provider to include
+   `https://localhost:8443/oauth2/callback`. Configure the provider to include
    `groups` as an array of group names in the **signed ID token**, not just in
    UserInfo or the access token. Adjust the example's group names and requested
    scopes to match your provider. This example does not refresh ID tokens, so
@@ -46,9 +47,14 @@ can list and watch sessions; only `sshpiper-admins` can terminate them.
    `export OAUTH2_PROXY_COOKIE_SECRET="$(openssl rand -base64 32 | tr -- '+/' '-_')"`.
    Set `OIDC_CA_BUNDLE` to a PEM CA bundle trusted for your issuer if the host
    does not provide `/etc/ssl/certs/ca-certificates.crt`.
-3. If the plain demo is running, stop it with `docker compose down` first.
+3. Set `PROXY_TLS_CERT` and `PROXY_TLS_KEY` to the paths of a browser-trusted
+   PEM certificate chain for `localhost` and its matching private key. Keep
+   the key outside the repository. Compose mounts these files only into
+   OAuth2 Proxy; the container user (UID `65532`) must be able to read them.
+   `OIDC_CA_BUNDLE` is for verifying the issuer, not for serving HTTPS.
+4. If the plain demo is running, stop it with `docker compose down` first.
    Run `docker compose -f docker-compose.yml -f docker-compose.oauth2.yml up --build`
-   (Docker Compose 2.24.4+), then open <http://localhost:8080>.
+   (Docker Compose 2.24.4+), then open <https://localhost:8443>.
 
 OAuth2 Proxy handles browser login and forwards the ID token as a bearer token
 in the `Authorization` header. Web admin verifies the signature against the issuer's published
@@ -67,8 +73,8 @@ controls termination; no JWT claims or group headers are used.
 
 Only the proxy publishes a browser entry point; web admin and admin gRPC use
 loopback inside the shared container network namespace. The unauthenticated SSH
-admin CLI demo is not started. The HTTP callback and `--cookie-secure=false`
-are for local testing only: use HTTPS and secure cookies in production.
+admin CLI demo is not started. For a different hostname, update the certificate,
+published address, proxy `--redirect-url`, and registered callback together.
 
 ## CLI access (`sshpiperd-admin`)
 

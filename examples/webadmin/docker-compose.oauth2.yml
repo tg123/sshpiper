@@ -9,7 +9,7 @@ services:
       - /sshpiperd/plugins/fixed
       - --target=sshd:2222
     ports:
-      - "127.0.0.1:8080:4180"
+      - "127.0.0.1:8443:8443"
 
   webadmin:
     network_mode: service:sshpiper
@@ -38,9 +38,12 @@ services:
       - --provider=oidc
       - --code-challenge-method=S256
       - --upstream=http://127.0.0.1:8080
-      - --http-address=0.0.0.0:4180
-      - --redirect-url=http://localhost:8080/oauth2/callback
-      - --cookie-secure=false
+      - --http-address=
+      - --https-address=0.0.0.0:8443
+      - --tls-cert-file=/run/secrets/proxy-cert
+      - --tls-key-file=/run/secrets/proxy-key
+      - --redirect-url=https://localhost:8443/oauth2/callback
+      - --cookie-secure=true
       - --cookie-expire=4m
       - --api-route=^/api/
       - --scope=openid profile email groups
@@ -55,6 +58,9 @@ services:
       OAUTH2_PROXY_CLIENT_ID: ${OIDC_CLIENT_ID:?set OIDC_CLIENT_ID}
       OAUTH2_PROXY_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:?set OIDC_CLIENT_SECRET}
       OAUTH2_PROXY_COOKIE_SECRET: ${OAUTH2_PROXY_COOKIE_SECRET:?set OAUTH2_PROXY_COOKIE_SECRET}
+    secrets:
+      - proxy-cert
+      - proxy-key
     configs:
       - source: oidc-ca
         target: /etc/ssl/certs/ca-certificates.crt
@@ -62,3 +68,9 @@ services:
 configs:
   oidc-ca:
     file: ${OIDC_CA_BUNDLE:-/etc/ssl/certs/ca-certificates.crt}
+
+secrets:
+  proxy-cert:
+    file: ${PROXY_TLS_CERT:?set PROXY_TLS_CERT to the PEM certificate chain path}
+  proxy-key:
+    file: ${PROXY_TLS_KEY:?set PROXY_TLS_KEY to the PEM private key path}
