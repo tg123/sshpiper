@@ -27,7 +27,7 @@ const viewerClose = $('viewer-close');
 const viewerCopy = $('viewer-copy');
 const viewerRecord = $('viewer-record');
 
-let allowKill = true;
+let allowKill = false;
 let activeStream = null;
 let lastSessions = [];
 let sessionErrors = [];
