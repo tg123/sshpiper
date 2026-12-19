@@ -103,6 +103,7 @@ services:
         kubectl apply -f /kubernetes/crd.yaml
         kubectl apply -f /kubernetes/workload.yaml
         kubectl wait deployment --all --for condition=Available=True
+        kubectl wait -n sshpiper-exec --for=condition=Ready pod/pod-kubectl-exec --timeout=2m
         kubectl port-forward service/sshpiper --pod-running-timeout=2m --address 0.0.0.0 2222:2222 &
         kubectl logs -f deployment/sshpiper-deployment
     privileged: true
