@@ -10,7 +10,7 @@ The Lua plugin allows you to use Lua scripts to dynamically route SSH connection
 - Full Lua scripting capabilities for complex routing logic
 - High-performance state pooling for concurrent connections
 
-> **Note:** The Lua plugin reuses a single Lua state so globals are shared across callbacks; if you rely on mutable globals (e.g., counters), ensure your Lua code is safe for concurrent access.
+> **Note:** The Lua plugin reuses a single Lua state across callbacks, except keyboard-interactive callbacks, which use independent pooled states so a client waiting for a challenge cannot block other authentication attempts. Keyboard-interactive globals are therefore isolated from the shared callback state and from concurrently running keyboard-interactive sessions.
 
 ## Installation
 
@@ -105,6 +105,7 @@ Called when a user attempts keyboard-interactive authentication.
 - `challenge`: Function to challenge the user with questions
   - Call as: `answer, err = challenge(user, instruction, question, echo)`
   - Returns the user's answer or an error
+  - Blocks only this keyboard-interactive callback while waiting for the client; other callbacks continue to run independently
 
 **Returns:** A table describing the upstream server, or `nil` to reject the connection.
 

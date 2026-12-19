@@ -422,6 +422,68 @@ func TestLua(t *testing.T) {
 		checkSharedFileContent(t, targetfile, randtext)
 	})
 
+	t.Run("keyboard_interactive_does_not_block_password", func(t *testing.T) {
+		kbdClient, kbdStdin, kbdStdout, err := runCmd(
+			"ssh",
+			"-v",
+			"-o",
+			"StrictHostKeyChecking=no",
+			"-o",
+			"UserKnownHostsFile=/dev/null",
+			"-o",
+			"PreferredAuthentications=keyboard-interactive",
+			"-p",
+			piperport,
+			"-l",
+			"lua_kbdint_user",
+			"127.0.0.1",
+			"true",
+		)
+		if err != nil {
+			t.Fatalf("failed to start keyboard-interactive ssh client: %v", err)
+		}
+		defer killCmd(kbdClient)
+
+		waitForStdoutContains(kbdStdout, "Response:", func(string) {})
+
+		randtext := uuid.New().String()
+		targetfile := uuid.New().String()
+		passwordClient, passwordStdin, passwordStdout, err := runCmd(
+			"ssh",
+			"-v",
+			"-o",
+			"StrictHostKeyChecking=no",
+			"-o",
+			"UserKnownHostsFile=/dev/null",
+			"-o",
+			"PreferredAuthentications=password",
+			"-p",
+			piperport,
+			"-l",
+			"lua_password_simple",
+			"127.0.0.1",
+			fmt.Sprintf(`sh -c "echo -n %v > /shared/%v"`, randtext, targetfile),
+		)
+		if err != nil {
+			t.Fatalf("failed to start password ssh client: %v", err)
+		}
+		defer killCmd(passwordClient)
+
+		enterPassword(passwordStdin, passwordStdout, "pass")
+		if err := passwordClient.Wait(); err != nil {
+			t.Fatalf("password ssh command failed: %v", err)
+		}
+		time.Sleep(time.Second) // wait for file flush
+		checkSharedFileContent(t, targetfile, randtext)
+
+		if _, err := fmt.Fprintln(kbdStdin, "test_response"); err != nil {
+			t.Fatalf("failed to answer keyboard-interactive challenge: %v", err)
+		}
+		if err := kbdClient.Wait(); err != nil {
+			t.Fatalf("keyboard-interactive ssh command failed: %v", err)
+		}
+	})
+
 	t.Run("new_connection_block", func(t *testing.T) {
 		blockScript := `
 function sshpiper_on_new_connection(conn)

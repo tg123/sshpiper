@@ -79,8 +79,10 @@ certificates (recommended for production). These settings protect the gRPC
 connection, not the dashboard's HTTP endpoint. See the [admin console example](examples/webadmin/)
 for the `sshpiperd-webadmin` browser dashboard and the `sshpiperd-admin` CLI.
 
-**Recordings.** Set `--screen-recording-dir` to a directory writable by the
-daemon. Select the format with `--screen-recording-format`:
+**Recordings.** To enable disk recording, set `--screen-recording-dir` to a
+directory writable by the daemon. If the recorder cannot decode a malformed
+SSH message, the daemon closes only that connection. Select the format with
+`--screen-recording-format`:
 
 | Format | Replay a session |
 | --- | --- |
