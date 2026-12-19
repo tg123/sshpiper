@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -126,11 +127,12 @@ func testWorkingdir(t *testing.T, s *nativeSuite) {
 		// Windows mode bits cannot express the plugin's Unix owner-only check.
 		args = append(args, "--no-check-perm")
 	}
-	piper := s.start(t, args...)
-	address := piper.waitReady(t)
-	s.route(t, address, "alias")
-	_, err := dialPiperAs(t, address, s.signer, "missing", ssh.Password("pass"))
-	requireAuthenticationFailure(t, err)
+	t.Run("routing", func(t *testing.T) {
+		address := s.start(t, args...).waitReady(t)
+		s.route(t, address, "alias")
+		_, err := dialPiperAs(t, address, s.signer, "missing", ssh.Password("pass"))
+		requireAuthenticationFailure(t, err)
+	})
 
 	t.Run("totp", func(t *testing.T) {
 		key, err := totp.Generate(totp.GenerateOpts{Issuer: "sshpiper-test", AccountName: "alias"})
@@ -138,24 +140,57 @@ func testWorkingdir(t *testing.T, s *nativeSuite) {
 			t.Fatal(err)
 		}
 		writeFixture(t, filepath.Join(userDir, "totp"), key.Secret()+"\n")
-		address := s.start(t, append(args, "--check-totp")...).waitReady(t)
-		code, err := totp.GenerateCode(key.Secret(), time.Now())
-		if err != nil {
-			t.Fatal(err)
-		}
-		challenge := ssh.KeyboardInteractive(func(_, _ string, questions []string, echo []bool) ([]string, error) {
-			if len(questions) != 1 || len(echo) != 1 || echo[0] {
-				return nil, errors.New("expected a single non-echoing code prompt")
+		t.Run("attempt-limit", func(t *testing.T) {
+			address := s.start(t, append(args, "--check-totp")...).waitReady(t)
+			const maxRetries = 6 // ssh.PiperConfig's default retry budget.
+			var prompts, continuations int
+			var rejected bool
+			challenge := ssh.KeyboardInteractive(func(_, _ string, questions []string, echo []bool) ([]string, error) {
+				if prompts != continuations || len(questions) != 1 || len(echo) != 1 || echo[0] {
+					return nil, errors.New("expected one non-echoing code prompt per SSH request")
+				}
+				prompts++
+				return []string{"not-a-code"}, nil
+			})
+			_, err := dialPiperWithConfig(t, address, &ssh.ClientConfig{
+				User:            "alias",
+				HostKeyCallback: ssh.FixedHostKey(s.signer.PublicKey()),
+				Auth:            []ssh.AuthMethod{challenge},
+				AuthCallback: func(ctx *ssh.ClientAuthContext) (ssh.AuthMethod, error) {
+					// Observe SSH replies without overriding the client's method selection.
+					continuations = len(ctx.PartialSuccessMethods)
+					rejected = slices.Contains(ctx.TriedMethods, "keyboard-interactive")
+					if continuations > maxRetries {
+						return nil, errors.New("server continued past its SSH retry budget")
+					}
+					return nil, nil
+				},
+			})
+			requireAuthenticationFailure(t, err)
+			if !rejected || continuations != maxRetries || prompts != continuations+1 {
+				t.Fatalf("got %d prompts, %d SSH continuations, full rejection %t", prompts, continuations, rejected)
 			}
-			return []string{code}, nil
 		})
-		client, err := dialPiperAs(t, address, s.signer, "alias", challenge, ssh.Password("pass"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		runWhoami(t, client)
-		_, err = dialPiperAs(t, address, s.signer, "alias", challenge, ssh.Password("pass"))
-		requireAuthenticationFailure(t, err)
+		t.Run("replay", func(t *testing.T) {
+			address := s.start(t, append(args, "--check-totp")...).waitReady(t)
+			code, err := totp.GenerateCode(key.Secret(), time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			challenge := ssh.KeyboardInteractive(func(_, _ string, questions []string, echo []bool) ([]string, error) {
+				if len(questions) != 1 || len(echo) != 1 || echo[0] {
+					return nil, errors.New("expected a single non-echoing code prompt")
+				}
+				return []string{code}, nil
+			})
+			client, err := dialPiperAs(t, address, s.signer, "alias", challenge, ssh.Password("pass"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			runWhoami(t, client)
+			_, err = dialPiperAs(t, address, s.signer, "alias", challenge, ssh.Password("pass"))
+			requireAuthenticationFailure(t, err)
+		})
 	})
 }
 
