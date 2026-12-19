@@ -76,8 +76,10 @@ watch terminal output, and terminate connections. It is off by default. To
 enable it, set `--admin-grpc-port` and supply `--admin-grpc-tls-cert` and
 `--admin-grpc-tls-key`. Add `--admin-grpc-tls-cacert` to require client
 certificates (recommended for production). These settings protect the gRPC
-connection, not the dashboard's HTTP endpoint. See the [admin console example](examples/webadmin/)
-for the `sshpiperd-webadmin` browser dashboard and the `sshpiperd-admin` CLI.
+connection, not the dashboard's HTTP endpoint. By default, web admin requires an
+OIDC ID token from the configured issuer (`--oidc-issuer-url`, `--oidc-client-id`).
+The [admin console example](examples/webadmin/)
+covers the dashboard and CLI, including [OAuth2 Proxy login with admin-only session termination](examples/webadmin/#oauth2-proxy-viewers-and-admins).
 
 **Recordings.** Set `--screen-recording-dir` to a directory writable by the
 daemon. Select the format with `--screen-recording-format`:

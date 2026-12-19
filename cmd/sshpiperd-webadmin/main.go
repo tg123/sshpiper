@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/tg123/sshpiper/cmd/internal/slogutil"
 	"github.com/tg123/sshpiper/cmd/sshpiperd-webadmin/internal/aggregator"
 	"github.com/tg123/sshpiper/cmd/sshpiperd-webadmin/internal/httpapi"
@@ -101,6 +102,26 @@ func main() {
 				EnvVars: []string{"SSHPIPERD_WEBADMIN_ALLOW_KILL"},
 			},
 			&cli.StringFlag{
+				Name:    "oidc-issuer-url",
+				Usage:   "HTTPS issuer of the OIDC ID tokens required on all HTTP requests; also set --oidc-client-id",
+				EnvVars: []string{"SSHPIPERD_WEBADMIN_OIDC_ISSUER_URL"},
+			},
+			&cli.StringFlag{
+				Name:    "oidc-client-id",
+				Usage:   "expected ID token audience (the OAuth2 Proxy client ID)",
+				EnvVars: []string{"SSHPIPERD_WEBADMIN_OIDC_CLIENT_ID"},
+			},
+			&cli.BoolFlag{
+				Name:    "disable-jwt-check",
+				Usage:   "serve the dashboard and API without authentication; for trusted local deployments only",
+				EnvVars: []string{"SSHPIPERD_WEBADMIN_DISABLE_JWT_CHECK"},
+			},
+			&cli.StringFlag{
+				Name:    "kill-group",
+				Usage:   "OIDC group allowed to kill sessions when --allow-kill is enabled; OIDC users are read-only if unset",
+				EnvVars: []string{"SSHPIPERD_WEBADMIN_KILL_GROUP"},
+			},
+			&cli.StringFlag{
 				Name:    "web-static-path",
 				Value:   "",
 				Usage:   "where to serve the browser UI from: empty = embedded build (default), 'disable' = no UI (API only), or a directory path on disk",
@@ -138,6 +159,14 @@ func main() {
 				return fmt.Errorf("no sshpiperd endpoints configured: pass --sshpiperd <addr> at least once or set SSHPIPERD_WEBADMIN_ENDPOINTS")
 			}
 
+			oidcCtx := oidc.ClientContext(ctx.Context, &http.Client{Timeout: 10 * time.Second})
+			auth, err := httpapi.NewOIDCAuth(oidcCtx, ctx.String("oidc-issuer-url"), ctx.String("oidc-client-id"), ctx.String("kill-group"), ctx.Bool("disable-jwt-check"))
+			if err != nil {
+				return err
+			}
+			if auth == nil {
+				slog.Warn("JWT check disabled; web admin accepts unauthenticated requests", "allowKill", ctx.Bool("allow-kill"))
+			}
 			discovery := libadmin.NewStaticDiscovery(endpoints)
 			dialOpts := libadmin.DialOptions{
 				Insecure: ctx.Bool("insecure"),
@@ -158,6 +187,7 @@ func main() {
 
 			handler := httpapi.New(agg, httpapi.Options{
 				AllowKill:  ctx.Bool("allow-kill"),
+				OIDC:       auth,
 				Version:    version(),
 				StaticPath: ctx.String("web-static-path"),
 			})
