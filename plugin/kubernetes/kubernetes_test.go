@@ -300,25 +300,39 @@ func TestOverridePasswordRespectsAnnotation(t *testing.T) {
 func TestParseKubectlExecTarget(t *testing.T) {
 	pipe := &piperv1beta1.Pipe{
 		ObjectMeta: metav1.ObjectMeta{
-			Namespace: "default",
+			Namespace: "ops",
 			Annotations: map[string]string{
 				"sshpiper.com/kubectl_sshd_cmd": "/bin/ash",
 			},
 		},
-		Spec: piperv1beta1.PipeSpec{
-			To: piperv1beta1.ToSpec{
-				Host: "ops/demo-pod/app",
-			},
-		},
 	}
 
-	target, err := parseKubectlExecTarget(pipe, &pipe.Spec.To)
-	if err != nil {
-		t.Fatalf("parseKubectlExecTarget returned error: %v", err)
+	for _, tc := range []struct {
+		host          string
+		wantContainer string
+	}{
+		{"demo-pod", ""},
+		{"demo-pod/app", "app"},
+		{"ops/demo-pod/app", "app"},
+	} {
+		target, err := parseKubectlExecTarget(pipe, &piperv1beta1.ToSpec{Host: tc.host})
+		if err != nil {
+			t.Fatalf("%q: %v", tc.host, err)
+		}
+		if target.Namespace != pipe.Namespace || target.Pod != "demo-pod" || target.Container != tc.wantContainer || target.Default != "/bin/ash" {
+			t.Fatalf("%q: unexpected target: %+v", tc.host, target)
+		}
 	}
 
-	if target.Namespace != "ops" || target.Pod != "demo-pod" || target.Container != "app" || target.Default != "/bin/ash" {
-		t.Fatalf("unexpected target: %+v", target)
+	for _, host := range []string{"other/demo-pod/app", "/demo-pod/app"} {
+		if _, err := parseKubectlExecTarget(pipe, &piperv1beta1.ToSpec{Host: host}); err == nil {
+			t.Fatalf("expected kubectl exec target %q to be rejected", host)
+		}
+	}
+
+	pipe.Namespace = ""
+	if _, err := parseKubectlExecTarget(pipe, &piperv1beta1.ToSpec{Host: "demo-pod"}); err == nil {
+		t.Fatal("expected kubectl exec to reject a Pipe without a namespace")
 	}
 }
 
@@ -378,7 +392,7 @@ func TestMatchConnKubectlExecUsesGeneratedPrivateKey(t *testing.T) {
 	}
 }
 
-func TestSyncKubectlExecStateRemovesDeletedAndDisabledPipes(t *testing.T) {
+func TestSyncKubectlExecStateRemovesDeletedDisabledAndInvalidPipes(t *testing.T) {
 	p := &plugin{
 		kubeExecPipeToKey: map[string]string{
 			"default/kept":    "pub-kept",
@@ -431,5 +445,11 @@ func TestSyncKubectlExecStateRemovesDeletedAndDisabledPipes(t *testing.T) {
 
 	if got := p.kubeExecTargets["pub-kept"].Pod; got != "new-pod" {
 		t.Fatalf("expected updated target pod for kept pipe, got %q", got)
+	}
+
+	enabledPipe.Spec.To.Host = "ops/new-pod/app"
+	p.syncKubectlExecState([]*piperv1beta1.Pipe{enabledPipe})
+	if len(p.kubeExecPipeToKey) != 0 || len(p.kubeExecPrivateKeys) != 0 || len(p.kubeExecTargets) != 0 {
+		t.Fatal("changing to a disallowed namespace must remove the cached target and keys")
 	}
 }

@@ -39,6 +39,10 @@ func isKubectlExecEnabled(pipe *piperv1beta1.Pipe) bool {
 }
 
 func parseKubectlExecTarget(pipe *piperv1beta1.Pipe, to *piperv1beta1.ToSpec) (kubectlExecTarget, error) {
+	if pipe.Namespace == "" {
+		return kubectlExecTarget{}, fmt.Errorf("kubectl exec requires a pipe namespace")
+	}
+
 	anno := pipe.GetAnnotations()
 	target := kubectlExecTarget{
 		Namespace: pipe.Namespace,
@@ -60,7 +64,9 @@ func parseKubectlExecTarget(pipe *piperv1beta1.Pipe, to *piperv1beta1.ToSpec) (k
 		target.Pod = parts[0]
 		target.Container = parts[1]
 	case 3:
-		target.Namespace = parts[0]
+		if parts[0] != pipe.Namespace {
+			return kubectlExecTarget{}, fmt.Errorf("kubectl exec target namespace %q differs from pipe namespace %q", parts[0], pipe.Namespace)
+		}
 		target.Pod = parts[1]
 		target.Container = parts[2]
 	default:

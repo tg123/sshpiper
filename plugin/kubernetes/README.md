@@ -41,6 +41,10 @@ For password passthrough, leave `spec.to.private_key_secret` and `spec.to.passwo
 - In kubectl-exec mode, `spec.to.host` is interpreted as `pod`, `pod/container`, or `namespace/pod/container`.
 - `sshpiper.com/kubectl_sshd_cmd` (or `kubectl_sshd_cmd`) overrides the default command (`/bin/sh`).
 
+The target pod must be in the same namespace as the `Pipe`. If `spec.to.host` includes a namespace, it must match the `Pipe`'s namespace. `--all-namespaces` only controls which `Pipe` objects the plugin watches. To migrate a cross-namespace route, create the `Pipe` in the target pod's namespace and update its Secret references there.
+
+Anyone who can create or edit a `Pipe` can use the plugin's pod exec permissions in that namespace. Grant those permissions with a namespaced `Role` and `RoleBinding` only where needed.
+
 > **Note:** When using kubectl-exec mode, the service account used by `sshpiperd` must have RBAC permissions to `get` pods and `create` pod exec sessions, otherwise kubectl exec will fail at runtime. For example:
 >
 > ```yaml

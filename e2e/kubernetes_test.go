@@ -2,13 +2,14 @@ package e2e_test
 
 import (
 	"fmt"
-	"io"
 	"os"
 	"path"
 	"strings"
 	"testing"
 	"time"
 	"uuid"
+
+	"golang.org/x/crypto/ssh"
 )
 
 func TestKubernetes(t *testing.T) {
@@ -200,66 +201,53 @@ func TestKubernetes(t *testing.T) {
 	}
 
 	t.Run("kubectl_exec", func(t *testing.T) {
-		keyfiledir, err := os.MkdirTemp("", "")
+		signer, err := ssh.ParsePrivateKey([]byte(testprivatekey))
 		if err != nil {
-			t.Errorf("failed to create temp key file: %v", err)
+			t.Fatal(err)
+		}
+		dial := func(user string) (*ssh.Client, error) {
+			return ssh.Dial("tcp", piperaddr, &ssh.ClientConfig{
+				User:            user,
+				Auth:            []ssh.AuthMethod{ssh.PublicKeys(signer)},
+				HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+				Timeout:         waitTimeout,
+			})
 		}
 
-		keyfile := path.Join(keyfiledir, "key")
-		if err := os.WriteFile(keyfile, []byte(testprivatekey), 0o400); err != nil {
-			t.Errorf("failed to write to test key: %v", err)
-		}
-
-		randtext := uuid.New().String()
-		var output []byte
-
-		for i := 0; i < 10; i++ {
-			c, stdin, stdout, runErr := runCmd(
-				"ssh",
-				"-o",
-				"StrictHostKeyChecking=no",
-				"-o",
-				"UserKnownHostsFile=/dev/null",
-				"-p",
-				piperport,
-				"-l",
-				"kubectlexec",
-				"-i",
-				keyfile,
-				piperhost,
-			)
-			if runErr != nil {
-				err = runErr
-				time.Sleep(time.Second)
-				continue
+		t.Run("same_namespace", func(t *testing.T) {
+			client, err := dial("kubectlexec")
+			if err != nil {
+				t.Fatal(err)
 			}
-
-			if _, runErr = fmt.Fprintf(stdin, "echo -n %q\nexit\n", randtext); runErr != nil {
-				err = runErr
-				killCmd(c)
-				time.Sleep(time.Second)
-				continue
+			defer client.Close()
+			session, err := client.NewSession()
+			if err != nil {
+				t.Fatal(err)
 			}
+			defer session.Close()
+			var output strings.Builder
+			session.Stdout = &output
+			session.Stdin = strings.NewReader("hostname\nexit\n")
+			if err := session.Shell(); err != nil {
+				t.Fatal(err)
+			}
+			if err := session.Wait(); err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.TrimSpace(output.String()); got != "pod-kubectl-exec" {
+				t.Fatalf("expected the target pod's hostname, got %q", got)
+			}
+		})
 
-			err = c.Wait()
+		t.Run("cross_namespace", func(t *testing.T) {
+			client, err := dial("kubectlexec-other")
 			if err == nil {
-				var readErr error
-				output, readErr = io.ReadAll(stdout)
-				if readErr != nil {
-					err = fmt.Errorf("failed to read kubectl_exec stdout after ssh completed: %w", readErr)
-				}
-				break
+				client.Close()
+				t.Fatal("cross-namespace exec authenticated with the same key and pod")
 			}
-
-			time.Sleep(time.Second)
-		}
-
-		if err != nil {
-			t.Fatalf("failed to ssh to kubectl exec pipe, %v", err)
-		}
-
-		if !strings.Contains(string(output), randtext) {
-			t.Fatalf("unexpected kubectl exec output: %q (expected to contain %q)", string(output), randtext)
-		}
+			if !strings.Contains(err.Error(), "unable to authenticate") {
+				t.Fatalf("expected SSH authentication denial, got %v", err)
+			}
+		})
 	})
 }
