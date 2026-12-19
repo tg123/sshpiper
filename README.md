@@ -81,8 +81,10 @@ OIDC ID token from the configured issuer (`--oidc-issuer-url`, `--oidc-client-id
 The [admin console example](examples/webadmin/)
 covers the dashboard and CLI, including [OAuth2 Proxy login with admin-only session termination](examples/webadmin/#oauth2-proxy-viewers-and-admins).
 
-**Recordings.** Set `--screen-recording-dir` to a directory writable by the
-daemon. Select the format with `--screen-recording-format`:
+**Recordings.** To enable disk recording, set `--screen-recording-dir` to a
+directory writable by the daemon. If the recorder cannot decode a malformed
+SSH message, the daemon closes only that connection. Select the format with
+`--screen-recording-format`:
 
 | Format | Replay a session |
 | --- | --- |

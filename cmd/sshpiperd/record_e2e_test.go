@@ -140,7 +140,13 @@ func runClientShellSession(t *testing.T, addr, user, payload string) error {
 	if err != nil {
 		return err
 	}
+	if err := session.WindowChange(24, 80); err != nil {
+		return err
+	}
 	if err := session.Shell(); err != nil {
+		return err
+	}
+	if err := session.WindowChange(40, 100); err != nil {
 		return err
 	}
 
@@ -222,6 +228,9 @@ func TestDaemonScreenRecordingEndToEnd(t *testing.T) {
 		if !strings.Contains(string(content), payload) {
 			t.Errorf("cast file does not contain typed payload %q; content: %q", payload, content)
 		}
+		if !strings.Contains(string(content), `"100x40"`) || strings.Contains(string(content), `"80x24"`) {
+			t.Errorf("only the resize after shell start should be recorded; content: %q", content)
+		}
 	})
 
 	t.Run("typescript", func(t *testing.T) {
@@ -277,6 +286,42 @@ func TestDaemonScreenRecordingEndToEnd(t *testing.T) {
 			t.Errorf("timing file is empty, want at least one timing entry")
 		}
 	})
+}
+
+func TestScreenRecordersRejectIncompleteFields(t *testing.T) {
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	cast := newAsciicastLogger(root, ".", "")
+	defer cast.Close()
+	script, err := newFilePtyLogger(root, ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer script.Close()
+
+	env := ssh.Marshal(envChannelRequest{Request: "env", Name: "LANG", Value: "C.UTF-8"})
+	data := channelDataPkt(0, []byte("hello"))
+	for _, tt := range []struct {
+		name   string
+		hook   func([]byte) error
+		packet []byte
+	}{
+		{"asciicast environment", cast.downhook, env},
+		{"asciicast output", cast.uphook, data},
+		{"typescript output", script.loggingTty, data},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := tt.hook(tt.packet[:len(tt.packet)-1]); err == nil {
+				t.Fatal("accepted an incomplete field")
+			}
+			if err := tt.hook(tt.packet); err != nil {
+				t.Fatalf("rejected the complete field: %v", err)
+			}
+		})
+	}
 }
 
 // TestDaemonScreenRecordingRejectsPathTraversalUsername is a regression test
