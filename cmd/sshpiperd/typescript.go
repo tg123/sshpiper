@@ -2,14 +2,22 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path"
 	"time"
+
+	"golang.org/x/crypto/ssh"
 )
 
 const (
 	msgChannelData = 94
 )
+
+type channelData struct {
+	Recipient uint32 `sshtype:"94"`
+	Data      []byte
+}
 
 type filePtyLogger struct {
 	typescript *os.File
@@ -51,24 +59,28 @@ func newFilePtyLogger(root *os.Root, outputdir string) (*filePtyLogger, error) {
 }
 
 func (l *filePtyLogger) loggingTty(msg []byte) error {
+	if len(msg) == 0 {
+		return io.ErrUnexpectedEOF
+	}
 	if msg[0] == msgChannelData {
-
-		buf := msg[9:]
+		var data channelData
+		if err := ssh.Unmarshal(msg, &data); err != nil {
+			return err
+		}
 
 		now := time.Now()
 
 		delta := now.Sub(l.oldtime)
 
 		// see term-utils/script.c
-		fmt.Fprintf(l.timing, "%v.%06v %v\n", int64(delta/time.Second), int64(delta%time.Second/time.Microsecond), len(buf))
-
-		l.oldtime = now
-
-		_, err := l.typescript.Write(buf)
-		if err != nil {
+		if _, err := fmt.Fprintf(l.timing, "%v.%06v %v\n", int64(delta/time.Second), int64(delta%time.Second/time.Microsecond), len(data.Data)); err != nil {
 			return err
 		}
 
+		l.oldtime = now
+
+		_, err := l.typescript.Write(data.Data)
+		return err
 	}
 
 	return nil
