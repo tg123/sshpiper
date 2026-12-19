@@ -41,6 +41,8 @@ services:
       - --http-address=0.0.0.0:4180
       - --redirect-url=http://localhost:8080/oauth2/callback
       - --cookie-secure=false
+      - --cookie-expire=4m
+      - --api-route=^/api/
       - --scope=openid profile email groups
       - --email-domain=*
       - --allowed-group=sshpiper-viewers

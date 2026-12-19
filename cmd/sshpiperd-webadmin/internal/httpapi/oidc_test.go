@@ -68,6 +68,19 @@ func TestOIDCAuthorization(t *testing.T) {
 		return w
 	}
 	admin := sign(signer, map[string]any{"groups": []string{"viewers", "admins"}})
+	t.Run("stream deadline matches token expiry", func(t *testing.T) {
+		expiry := time.Now().Add(time.Hour).Truncate(time.Second)
+		token := sign(signer, map[string]any{"exp": expiry.Unix()})
+		h := auth.authenticate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if deadline, ok := r.Context().Deadline(); !ok || !deadline.Equal(expiry) {
+				t.Errorf("request deadline %v, want %v", deadline, expiry)
+			}
+			w.WriteHeader(http.StatusNoContent)
+		}))
+		if w := request(h, "GET", "/api/v1/sessions/i1/k/stream", token); w.Code != http.StatusNoContent {
+			t.Fatalf("stream request status %d", w.Code)
+		}
+	})
 	otherKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -83,6 +96,7 @@ func TestOIDCAuthorization(t *testing.T) {
 		"wrong issuer":  sign(signer, map[string]any{"iss": "https://other.invalid"}),
 		"wrong client":  sign(signer, map[string]any{"aud": "other"}),
 		"wrong party":   sign(signer, map[string]any{"azp": "other"}),
+		"uppercase azp": sign(signer, map[string]any{"aud": []string{"dashboard", "other"}, "AZP": "dashboard"}),
 		"expired":       sign(signer, map[string]any{"exp": time.Now().Add(-time.Hour).Unix()}),
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -108,6 +122,8 @@ func TestOIDCAuthorization(t *testing.T) {
 	}{
 		{"admin", handler, admin, true},
 		{"viewer", handler, sign(signer, map[string]any{"groups": []string{"admins-readonly"}}), false},
+		{"wrong case groups", handler, sign(signer, map[string]any{"Groups": []string{"admins"}}), false},
+		{"case-distinct claims", handler, sign(signer, map[string]any{"groups": []string{"viewers"}, "Groups": []string{"admins"}, "AZP": "other"}), false},
 		{"no groups", handler, sign(signer, nil), false},
 		{"no kill group configured", New(agg, Options{AllowKill: true, OIDC: readOnlyAuth}), admin, false},
 		{"global read-only", New(agg, Options{AllowKill: false, OIDC: auth}), admin, false},

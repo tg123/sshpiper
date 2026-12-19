@@ -29,7 +29,7 @@ const viewerRecord = $('viewer-record');
 
 let allowKill = false;
 let activeStream = null;
-let lastSessions = [];
+let lastSessions = null;
 let sessionErrors = [];
 let sortKey = 'started_at';
 let sortDir = 'desc'; // 'asc' | 'desc'
@@ -38,6 +38,14 @@ let autoRefreshTimer = null;
 let timestampTicker = null;
 
 // ---------- helpers ----------
+
+async function fetchJSON(url) {
+  const r = await fetch(url);
+  if (!r.ok) {
+    throw new Error(r.status === 401 ? 'Sign-in required. Reload the page to sign in.' : `HTTP ${r.status}`);
+  }
+  return r.json();
+}
 
 function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({
@@ -123,22 +131,22 @@ async function copyToClipboard(text) {
 
 async function loadVersion() {
   try {
-    const r = await fetch('/api/v1/version');
-    const j = await r.json();
+    const j = await fetchJSON('/api/v1/version');
     allowKill = !!j.allow_kill;
     meta.textContent = 'v' + j.version + (allowKill ? '' : ' • read-only');
   } catch (e) {
-    meta.textContent = '(version unavailable)';
+    meta.textContent = e.message;
   }
 }
 
 async function loadInstances() {
   let payload;
   try {
-    const r = await fetch('/api/v1/instances');
-    payload = await r.json();
+    payload = await fetchJSON('/api/v1/instances');
   } catch (e) {
-    instancesBody.innerHTML = `<tr><td colspan="6">${escapeHtml(String(e))}</td></tr>`;
+    instancesMeta.textContent = '';
+    instancesBody.innerHTML = `<tr><td colspan="6">${escapeHtml(e.message)}</td></tr>`;
+    updateStats({ instances: '—' });
     return;
   }
   const list = payload.instances || [];
@@ -232,6 +240,7 @@ function sortValue(s, key) {
 }
 
 function renderSessions() {
+  if (lastSessions === null) return;
   const q = filterText.trim().toLowerCase();
   const rows = lastSessions.filter((s) => sessionMatches(s, q));
   rows.sort((a, b) => {
@@ -299,13 +308,17 @@ function renderSessions() {
 
 async function loadSessions() {
   try {
-    const r = await fetch('/api/v1/sessions');
-    const j = await r.json();
+    const j = await fetchJSON('/api/v1/sessions');
     lastSessions = j.sessions || [];
     sessionErrors = j.errors || [];
     renderSessions();
   } catch (e) {
-    errorsBox.textContent = String(e);
+    lastSessions = null;
+    sessionErrors = [];
+    sessionsBody.innerHTML = '';
+    emptyBox.style.display = 'none';
+    errorsBox.textContent = e.message;
+    updateStats({ sessions: '—', streamable: '—', upstreams: '—', users: '—', degraded: '—' });
   }
 }
 

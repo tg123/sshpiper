@@ -35,7 +35,12 @@ can list and watch sessions; only `sshpiper-admins` can terminate them.
    `http://localhost:8080/oauth2/callback`. Configure the provider to include
    `groups` as an array of group names in the **signed ID token**, not just in
    UserInfo or the access token. Adjust the example's group names and requested
-   scopes to match your provider.
+   scopes to match your provider. This example does not refresh ID tokens, so
+   use an ID token lifetime of at least five minutes or shorten
+   `--cookie-expire=4m` in `docker-compose.oauth2.yml` to leave a margin
+   before the token expires. After cookie expiry, the proxy returns `401`
+   for `/api/` requests instead of sending the sign-in page to the dashboard's
+   background requests. Reload the dashboard to sign in again.
 2. Set `OIDC_ISSUER_URL` (HTTPS), `OIDC_CLIENT_ID`, and `OIDC_CLIENT_SECRET`
    in your shell. Set `OAUTH2_PROXY_COOKIE_SECRET` to a random secret, e.g.
    `export OAUTH2_PROXY_COOKIE_SECRET="$(openssl rand -base64 32 | tr -- '+/' '-_')"`.
