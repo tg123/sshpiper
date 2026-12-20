@@ -46,6 +46,8 @@ spec:
         env:
         - name: PLUGIN
           value: "kubernetes"
+        - name: SSHPIPERD_KUBERNETES_ALL_NAMESPACES
+          value: "true"
         - name: SSHPIPERD_SERVER_KEY
           value: "/serverkey/ssh_host_ed25519_key"
         - name: SSHPIPERD_LOG_LEVEL
@@ -87,9 +89,6 @@ rules:
 - apiGroups: [""]
   resources: ["secrets"]
   verbs: ["get"]
-- apiGroups: ["sshpiper.com"]
-  resources: ["pipes"]
-  verbs: ["get", "list", "watch"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -107,13 +106,66 @@ apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: sshpiper-account
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: sshpiper-pipe-reader
+rules:
+- apiGroups: ["sshpiper.com"]
+  resources: ["pipes"]
+  verbs: ["list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: sshpiper-pipe-reader
+subjects:
+- kind: ServiceAccount
+  name: sshpiper-account
+  namespace: default
+roleRef:
+  kind: ClusterRole
+  name: sshpiper-pipe-reader
+  apiGroup: rbac.authorization.k8s.io
 
 # pod without sshd for kubectl exec mode
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: sshpiper-exec
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: sshpiper-exec
+  namespace: sshpiper-exec
+rules:
+- apiGroups: [""]
+  resources: ["pods/exec"]
+  resourceNames: ["pod-kubectl-exec"]
+  verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: sshpiper-exec
+  namespace: sshpiper-exec
+subjects:
+- kind: ServiceAccount
+  name: sshpiper-account
+  namespace: default
+roleRef:
+  kind: Role
+  name: sshpiper-exec
+  apiGroup: rbac.authorization.k8s.io
 ---
 apiVersion: v1
 kind: Pod
 metadata:
   name: pod-kubectl-exec
+  namespace: sshpiper-exec
   labels:
     app: pod-kubectl-exec
 spec:
@@ -310,11 +362,26 @@ apiVersion: sshpiper.com/v1beta1
 kind: Pipe
 metadata:
   name: pipe-kubectl-exec
+  namespace: sshpiper-exec
   annotations:
     sshpiper.com/kubectl_exec_cmd: "true"
 spec:
   from:
   - username: "kubectlexec"
-    authorized_keys_data: "c3NoLWVkMjU1MTkgQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBSU5SR1RIMzI1ckRVcDEydHBsd3VrSG1SOHl0YkM5VFBaODg2Z0NzdHluUDEK"
+    authorized_keys_file: /files/authorized_keys
   to:
-    host: "pod-kubectl-exec"
+    host: "sshpiper-exec/pod-kubectl-exec/app"
+---
+apiVersion: sshpiper.com/v1beta1
+kind: Pipe
+metadata:
+  name: pipe-kubectl-exec
+  namespace: default
+  annotations:
+    sshpiper.com/kubectl_exec_cmd: "true"
+spec:
+  from:
+  - username: "kubectlexec-other"
+    authorized_keys_file: /files/authorized_keys
+  to:
+    host: "sshpiper-exec/pod-kubectl-exec/app"
