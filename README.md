@@ -167,6 +167,22 @@ plugin verifies the downstream public key and supplies a **mapping key** to
 authenticate to the upstream. Authorize the mapping key's public key on the
 upstream server; the client's private key stays on the client.
 
+`PublicKeyCallback` (`PublicKeyAuth` over gRPC) can run for an **unsigned**
+offer. Return an error to reject the key. By default, the Go daemon saves the
+returned route for that user, key and plugin stage. It waits for a valid
+signature before dialing, calling `CreateConnCallback`, authenticating upstream
+or applying a chain or retry decision. It does not call the plugin again for
+the matching signature.
+
+To defer plugin side effects such as starting a server, register **both**
+`PublicKeyCallback` and `VerifiedPublicKeyCallback` (`PublicKeyAuthVerified`).
+Check policy in the first callback and return `(nil, nil)` to accept. Only the
+second callback supplies the route; an error or missing route fails the attempt.
+Both checks also run when a client signs without first querying. Upgrade the
+Go daemon before enabling this option: older versions reject the unknown
+callback. Existing plugins need no changes, but any work they do inside
+`PublicKeyCallback` still runs before proof of possession.
+
 ```
 +------------+        +------------------------+
 |            |        |                        |
