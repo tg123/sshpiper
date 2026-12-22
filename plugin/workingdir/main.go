@@ -1,9 +1,6 @@
 package main
 
 import (
-	"strings"
-
-	"github.com/pquerna/otp/totp"
 	"github.com/tg123/sshpiper/libplugin"
 	"github.com/tg123/sshpiper/libplugin/skel"
 	"github.com/urfave/cli/v2"
@@ -75,39 +72,8 @@ func main() {
 				return auth, nil
 			}
 
-			config.KeyboardInteractiveCallback = func(conn libplugin.ConnMetadata, client libplugin.KeyboardInteractiveChallenge) (*libplugin.Upstream, error) {
-				userdir, err := fac.userDir(conn.User())
-				if err != nil {
-					return nil, err
-				}
-
-				w := &workingdir{
-					Path:        userdir,
-					NoCheckPerm: fac.noCheckPerm,
-				}
-
-				secret, err := w.Readfile("totp")
-				if err != nil {
-					return nil, err
-				}
-
-				for {
-
-					passcode, err := client("", "", "Authentication code:", true)
-					if err != nil {
-						return nil, err
-					}
-
-					if totp.Validate(passcode, strings.TrimSpace(string(secret))) {
-						return &libplugin.Upstream{
-							Auth: libplugin.CreateRetryCurrentPluginAuth(map[string]string{
-								"totp": "checked",
-							}),
-						}, nil
-					}
-
-					_, _ = client("", "Wrong code, please try again", "", false)
-				}
+			if checktotp {
+				config.KeyboardInteractiveCallback = newTOTPAuthenticator(&fac).challenge
 			}
 
 			return config, nil
