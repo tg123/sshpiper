@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -565,7 +567,7 @@ func (p *luaPlugin) parseUpstreamTable(L *lua.LState, value lua.LValue, conn lib
 
 	// grpc plugin expects a URI with a transport scheme; default to tcp.
 	upstream := &libplugin.Upstream{
-		Uri: fmt.Sprintf("tcp://%s:%d", host, port),
+		Uri: fmt.Sprintf("tcp://%s", net.JoinHostPort(host, strconv.Itoa(port))),
 	}
 
 	// Extract username (optional, defaults to connecting user)
