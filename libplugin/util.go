@@ -76,7 +76,9 @@ func SplitHostPortForSSH(addr string) (host string, port int, err error) {
 		port = int(parsedPort)
 	} else if host != "" {
 		// test valid after concat :22
-		if _, _, err = net.SplitHostPort(host + ":22"); err == nil {
+		// (this also strips the brackets of an IPv6 literal, like the form with a port)
+		if h, _, err = net.SplitHostPort(host + ":22"); err == nil {
+			host = h
 			port = 22
 		}
 	}

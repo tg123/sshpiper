@@ -1032,3 +1032,42 @@ end
 		t.Fatal("expected error for non-string env value, got nil")
 	}
 }
+
+func TestLuaPluginIPv6Host(t *testing.T) {
+	tests := []struct {
+		host string
+		want string
+	}{
+		{"[::1]:2222", "tcp://[::1]:2222"},
+		{"[::1]", "tcp://[::1]:22"},
+		{"example.com", "tcp://example.com:22"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.host, func(t *testing.T) {
+			scriptPath := filepath.Join(t.TempDir(), "test.lua")
+			script := `
+function sshpiper_on_password(conn, password)
+    return { host = "` + tt.host + `" }
+end
+`
+			if err := os.WriteFile(scriptPath, []byte(script), 0o644); err != nil {
+				t.Fatalf("Failed to create test script: %v", err)
+			}
+
+			config, err := (&luaPlugin{ScriptPath: scriptPath}).CreateConfig()
+			if err != nil {
+				t.Fatalf("Failed to create config: %v", err)
+			}
+
+			upstream, err := config.PasswordCallback(&mockConnMetadata{username: "alice"}, []byte("password"))
+			if err != nil {
+				t.Fatalf("PasswordCallback failed: %v", err)
+			}
+
+			if upstream.Uri != tt.want {
+				t.Errorf("Expected URI %q, got %q", tt.want, upstream.Uri)
+			}
+		})
+	}
+}
