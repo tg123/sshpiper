@@ -25,6 +25,8 @@ type Options struct {
 	// AllowKill controls whether DELETE /api/v1/sessions/... is allowed.
 	// Set to false for read-only deployments.
 	AllowKill bool
+	// OIDC, when configured, authenticates the UI and API.
+	OIDC *OIDCAuth
 	// Version is reported by /api/v1/version.
 	Version string
 	// StaticPath chooses where the browser UI is served from:
@@ -71,6 +73,9 @@ func New(agg *aggregator.Aggregator, opts Options) http.Handler {
 			slog.Info("serving static UI from disk", "path", opts.StaticPath)
 			mux.Handle("/", http.FileServer(noListing{http.Dir(opts.StaticPath)}))
 		}
+	}
+	if opts.OIDC != nil {
+		return opts.OIDC.authenticate(mux)
 	}
 	return mux
 }
@@ -133,10 +138,18 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]string{"error": msg})
 }
 
-func (h *handler) version(w http.ResponseWriter, _ *http.Request) {
+func (h *handler) canKill(r *http.Request) bool {
+	if h.opts.OIDC == nil {
+		return h.opts.AllowKill
+	}
+	member, _ := r.Context().Value(killGroupMemberKey{}).(bool)
+	return h.opts.AllowKill && member
+}
+
+func (h *handler) version(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"version":    h.opts.Version,
-		"allow_kill": h.opts.AllowKill,
+		"allow_kill": h.canKill(r),
 	})
 }
 
@@ -272,8 +285,8 @@ func (h *handler) sessionByID(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) killSession(w http.ResponseWriter, r *http.Request, instance, id string) {
-	if !h.opts.AllowKill {
-		writeError(w, http.StatusForbidden, "kill is disabled on this server (--allow-kill=false)")
+	if !h.canKill(r) {
+		writeError(w, http.StatusForbidden, "session termination is not permitted")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
