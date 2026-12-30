@@ -26,6 +26,7 @@ const (
 	SshPiperPlugin_NoneAuth_FullMethodName                  = "/libplugin.SshPiperPlugin/NoneAuth"
 	SshPiperPlugin_PasswordAuth_FullMethodName              = "/libplugin.SshPiperPlugin/PasswordAuth"
 	SshPiperPlugin_PublicKeyAuth_FullMethodName             = "/libplugin.SshPiperPlugin/PublicKeyAuth"
+	SshPiperPlugin_PublicKeyAuthVerified_FullMethodName     = "/libplugin.SshPiperPlugin/PublicKeyAuthVerified"
 	SshPiperPlugin_KeyboardInteractiveAuth_FullMethodName   = "/libplugin.SshPiperPlugin/KeyboardInteractiveAuth"
 	SshPiperPlugin_UpstreamAuthFailureNotice_FullMethodName = "/libplugin.SshPiperPlugin/UpstreamAuthFailureNotice"
 	SshPiperPlugin_Banner_FullMethodName                    = "/libplugin.SshPiperPlugin/Banner"
@@ -45,7 +46,12 @@ type SshPiperPluginClient interface {
 	NextAuthMethods(ctx context.Context, in *NextAuthMethodsRequest, opts ...grpc.CallOption) (*NextAuthMethodsResponse, error)
 	NoneAuth(ctx context.Context, in *NoneAuthRequest, opts ...grpc.CallOption) (*NoneAuthResponse, error)
 	PasswordAuth(ctx context.Context, in *PasswordAuthRequest, opts ...grpc.CallOption) (*PasswordAuthResponse, error)
+	// May be called for an unsigned offer. Return an RPC error to reject.
+	// Without PublicKeyAuthVerified, return the route to use after verification.
 	PublicKeyAuth(ctx context.Context, in *PublicKeyAuthRequest, opts ...grpc.CallOption) (*PublicKeyAuthResponse, error)
+	// Optional; advertise alongside PublicKeyAuth. Only this response supplies
+	// the route in this mode, after the downstream signature has been verified.
+	PublicKeyAuthVerified(ctx context.Context, in *PublicKeyAuthRequest, opts ...grpc.CallOption) (*PublicKeyAuthResponse, error)
 	KeyboardInteractiveAuth(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[KeyboardInteractiveAuthMessage, KeyboardInteractiveAuthMessage], error)
 	UpstreamAuthFailureNotice(ctx context.Context, in *UpstreamAuthFailureNoticeRequest, opts ...grpc.CallOption) (*UpstreamAuthFailureNoticeResponse, error)
 	Banner(ctx context.Context, in *BannerRequest, opts ...grpc.CallOption) (*BannerResponse, error)
@@ -142,6 +148,16 @@ func (c *sshPiperPluginClient) PublicKeyAuth(ctx context.Context, in *PublicKeyA
 	return out, nil
 }
 
+func (c *sshPiperPluginClient) PublicKeyAuthVerified(ctx context.Context, in *PublicKeyAuthRequest, opts ...grpc.CallOption) (*PublicKeyAuthResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(PublicKeyAuthResponse)
+	err := c.cc.Invoke(ctx, SshPiperPlugin_PublicKeyAuthVerified_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *sshPiperPluginClient) KeyboardInteractiveAuth(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[KeyboardInteractiveAuthMessage, KeyboardInteractiveAuthMessage], error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	stream, err := c.cc.NewStream(ctx, &SshPiperPlugin_ServiceDesc.Streams[1], SshPiperPlugin_KeyboardInteractiveAuth_FullMethodName, cOpts...)
@@ -225,7 +241,12 @@ type SshPiperPluginServer interface {
 	NextAuthMethods(context.Context, *NextAuthMethodsRequest) (*NextAuthMethodsResponse, error)
 	NoneAuth(context.Context, *NoneAuthRequest) (*NoneAuthResponse, error)
 	PasswordAuth(context.Context, *PasswordAuthRequest) (*PasswordAuthResponse, error)
+	// May be called for an unsigned offer. Return an RPC error to reject.
+	// Without PublicKeyAuthVerified, return the route to use after verification.
 	PublicKeyAuth(context.Context, *PublicKeyAuthRequest) (*PublicKeyAuthResponse, error)
+	// Optional; advertise alongside PublicKeyAuth. Only this response supplies
+	// the route in this mode, after the downstream signature has been verified.
+	PublicKeyAuthVerified(context.Context, *PublicKeyAuthRequest) (*PublicKeyAuthResponse, error)
 	KeyboardInteractiveAuth(grpc.BidiStreamingServer[KeyboardInteractiveAuthMessage, KeyboardInteractiveAuthMessage]) error
 	UpstreamAuthFailureNotice(context.Context, *UpstreamAuthFailureNoticeRequest) (*UpstreamAuthFailureNoticeResponse, error)
 	Banner(context.Context, *BannerRequest) (*BannerResponse, error)
@@ -263,6 +284,9 @@ func (UnimplementedSshPiperPluginServer) PasswordAuth(context.Context, *Password
 }
 func (UnimplementedSshPiperPluginServer) PublicKeyAuth(context.Context, *PublicKeyAuthRequest) (*PublicKeyAuthResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method PublicKeyAuth not implemented")
+}
+func (UnimplementedSshPiperPluginServer) PublicKeyAuthVerified(context.Context, *PublicKeyAuthRequest) (*PublicKeyAuthResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method PublicKeyAuthVerified not implemented")
 }
 func (UnimplementedSshPiperPluginServer) KeyboardInteractiveAuth(grpc.BidiStreamingServer[KeyboardInteractiveAuthMessage, KeyboardInteractiveAuthMessage]) error {
 	return status.Error(codes.Unimplemented, "method KeyboardInteractiveAuth not implemented")
@@ -425,6 +449,24 @@ func _SshPiperPlugin_PublicKeyAuth_Handler(srv interface{}, ctx context.Context,
 	return interceptor(ctx, in, info, handler)
 }
 
+func _SshPiperPlugin_PublicKeyAuthVerified_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(PublicKeyAuthRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SshPiperPluginServer).PublicKeyAuthVerified(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SshPiperPlugin_PublicKeyAuthVerified_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SshPiperPluginServer).PublicKeyAuthVerified(ctx, req.(*PublicKeyAuthRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _SshPiperPlugin_KeyboardInteractiveAuth_Handler(srv interface{}, stream grpc.ServerStream) error {
 	return srv.(SshPiperPluginServer).KeyboardInteractiveAuth(&grpc.GenericServerStream[KeyboardInteractiveAuthMessage, KeyboardInteractiveAuthMessage]{ServerStream: stream})
 }
@@ -570,6 +612,10 @@ var SshPiperPlugin_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "PublicKeyAuth",
 			Handler:    _SshPiperPlugin_PublicKeyAuth_Handler,
+		},
+		{
+			MethodName: "PublicKeyAuthVerified",
+			Handler:    _SshPiperPlugin_PublicKeyAuthVerified_Handler,
 		},
 		{
 			MethodName: "UpstreamAuthFailureNotice",

@@ -80,7 +80,12 @@ service SshPiperPlugin {
   rpc NextAuthMethods(NextAuthMethodsRequest) returns (NextAuthMethodsResponse) {}
   rpc NoneAuth(NoneAuthRequest) returns (NoneAuthResponse) {}
   rpc PasswordAuth(PasswordAuthRequest) returns (PasswordAuthResponse) {}
+  // May be called for an unsigned offer. Return an RPC error to reject.
+  // Without PublicKeyAuthVerified, return the route to use after verification.
   rpc PublicKeyAuth(PublicKeyAuthRequest) returns (PublicKeyAuthResponse) {}
+  // Optional; advertise alongside PublicKeyAuth. Only this response supplies
+  // the route in this mode, after the downstream signature has been verified.
+  rpc PublicKeyAuthVerified(PublicKeyAuthRequest) returns (PublicKeyAuthResponse) {}
   rpc KeyboardInteractiveAuth(stream KeyboardInteractiveAuthMessage) returns (stream KeyboardInteractiveAuthMessage) {}
   rpc UpstreamAuthFailureNotice(UpstreamAuthFailureNoticeRequest) returns (UpstreamAuthFailureNoticeResponse) {}
   rpc Banner(BannerRequest) returns (BannerResponse) {}

@@ -53,7 +53,15 @@ type SshPiperPluginConfig struct {
 
 	PasswordCallback func(conn ConnMetadata, password []byte) (*Upstream, error)
 
+	// PublicKeyCallback checks whether a key is allowed, possibly before the
+	// client proves possession. Return an error to reject it. On success,
+	// return the route, or (nil, nil) if using VerifiedPublicKeyCallback.
 	PublicKeyCallback func(conn ConnMetadata, key []byte) (*Upstream, error)
+
+	// VerifiedPublicKeyCallback optionally supplies the route after sshpiperd
+	// verifies the signature. Requires PublicKeyCallback, whose route is then
+	// ignored. Put side effects such as starting an upstream here.
+	VerifiedPublicKeyCallback func(conn ConnMetadata, key []byte) (*Upstream, error)
 
 	KeyboardInteractiveCallback func(conn ConnMetadata, client KeyboardInteractiveChallenge) (*Upstream, error)
 
@@ -148,6 +156,10 @@ func NewFromGrpc(config SshPiperPluginConfig, grpc *grpc.Server, listener net.Li
 }
 
 func newFromGrpc(config SshPiperPluginConfig, grpc *grpc.Server, listener net.Listener) (*server, error) {
+	if config.VerifiedPublicKeyCallback != nil && config.PublicKeyCallback == nil {
+		return nil, fmt.Errorf("VerifiedPublicKeyCallback requires PublicKeyCallback")
+	}
+
 	r, w, err := os.Pipe()
 	if err != nil {
 		return nil, err
@@ -278,6 +290,10 @@ func (s *server) ListCallbacks(ctx context.Context, req *ListCallbackRequest) (*
 		cb = append(cb, "PublicKeyAuth")
 	}
 
+	if s.config.VerifiedPublicKeyCallback != nil {
+		cb = append(cb, "PublicKeyAuthVerified")
+	}
+
 	if s.config.KeyboardInteractiveCallback != nil {
 		cb = append(cb, "KeyboardInteractiveAuth")
 	}
@@ -385,10 +401,29 @@ func (s *server) PublicKeyAuth(ctx context.Context, req *PublicKeyAuthRequest) (
 	if err != nil {
 		return nil, err
 	}
+	if s.config.VerifiedPublicKeyCallback != nil {
+		return &PublicKeyAuthResponse{}, nil
+	}
 
 	return &PublicKeyAuthResponse{
 		Upstream: upstream,
 	}, nil
+}
+
+func (s *server) PublicKeyAuthVerified(ctx context.Context, req *PublicKeyAuthRequest) (*PublicKeyAuthResponse, error) {
+	if s.config.VerifiedPublicKeyCallback == nil {
+		return nil, status.Errorf(codes.Unimplemented, "method PublicKeyAuthVerified not implemented")
+	}
+
+	upstream, err := s.config.VerifiedPublicKeyCallback(req.Meta, req.PublicKey)
+	if err != nil {
+		return nil, err
+	}
+	if upstream == nil {
+		return nil, status.Error(codes.FailedPrecondition, "VerifiedPublicKeyCallback returned no upstream")
+	}
+
+	return &PublicKeyAuthResponse{Upstream: upstream}, nil
 }
 
 func (s *server) KeyboardInteractiveAuth(stream SshPiperPlugin_KeyboardInteractiveAuthServer) error {
