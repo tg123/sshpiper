@@ -31,14 +31,14 @@ jobs:
       working-directory: cmd/sshpiperd
 
     - name: golangci-lint (root module)
-      uses: golangci/golangci-lint-action@v9
+      uses: golangci/golangci-lint-action@v10
       with:
           args: --timeout=60m --verbose --print-resources-usage --build-tags full -D errcheck
       env:
         GOGC: "10"
 
     - name: golangci-lint (sshpiperd daemon module)
-      uses: golangci/golangci-lint-action@v9
+      uses: golangci/golangci-lint-action@v10
       with:
           args: --timeout=60m --verbose --print-resources-usage -D errcheck
           working-directory: cmd/sshpiperd
