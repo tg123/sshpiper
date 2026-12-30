@@ -39,9 +39,10 @@ services:
       - SSHPIPERD_WEBADMIN_PORT=8080
       - SSHPIPERD_WEBADMIN_ENDPOINTS=sshpiper:8222
       - SSHPIPERD_WEBADMIN_INSECURE=true
+      - SSHPIPERD_WEBADMIN_DISABLE_JWT_CHECK=true
       - SSHPIPERD_WEBADMIN_LOG_LEVEL=info
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     depends_on:
       - sshpiper
 

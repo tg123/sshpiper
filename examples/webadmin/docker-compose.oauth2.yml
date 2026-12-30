@@ -1,0 +1,76 @@
+# Share a network namespace so neither the raw dashboard nor admin gRPC
+# is reachable from the host, the example SSH server, or other containers.
+services:
+  sshpiper:
+    command:
+      - --admin-grpc-address=127.0.0.1
+      - --admin-grpc-port=8222
+      - --admin-grpc-insecure
+      - /sshpiperd/plugins/fixed
+      - --target=sshd:2222
+    ports:
+      - "127.0.0.1:8443:8443"
+
+  webadmin:
+    network_mode: service:sshpiper
+    ports: !reset []
+    environment:
+      SSHPIPERD_WEBADMIN_ADDRESS: 127.0.0.1
+      SSHPIPERD_WEBADMIN_ENDPOINTS: 127.0.0.1:8222
+      SSHPIPERD_WEBADMIN_DISABLE_JWT_CHECK: "false"
+      SSHPIPERD_WEBADMIN_OIDC_ISSUER_URL: ${OIDC_ISSUER_URL:?set OIDC_ISSUER_URL}
+      SSHPIPERD_WEBADMIN_OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:?set OIDC_CLIENT_ID}
+      SSHPIPERD_WEBADMIN_KILL_GROUP: sshpiper-admins
+    configs:
+      - source: oidc-ca
+        target: /etc/ssl/certs/ca-certificates.crt
+
+  admin:
+    # Do not start the base example's unauthenticated SSH admin endpoint.
+    profiles: [cli-demo]
+
+  oauth2-proxy:
+    image: quay.io/oauth2-proxy/oauth2-proxy:v7.15.6
+    network_mode: service:sshpiper
+    depends_on:
+      - webadmin
+    command:
+      - --provider=oidc
+      - --code-challenge-method=S256
+      - --upstream=http://127.0.0.1:8080
+      - --http-address=
+      - --https-address=0.0.0.0:8443
+      - --tls-cert-file=/run/secrets/proxy-cert
+      - --tls-key-file=/run/secrets/proxy-key
+      - --redirect-url=https://localhost:8443/oauth2/callback
+      - --cookie-secure=true
+      - --cookie-expire=4m
+      - --api-route=^/api/
+      - --scope=openid profile email groups
+      - --email-domain=*
+      - --allowed-group=sshpiper-viewers
+      - --allowed-group=sshpiper-admins
+      - --pass-authorization-header=true
+      - --pass-basic-auth=false
+      - --pass-user-headers=false
+    environment:
+      OAUTH2_PROXY_OIDC_ISSUER_URL: ${OIDC_ISSUER_URL:?set OIDC_ISSUER_URL}
+      OAUTH2_PROXY_CLIENT_ID: ${OIDC_CLIENT_ID:?set OIDC_CLIENT_ID}
+      OAUTH2_PROXY_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:?set OIDC_CLIENT_SECRET}
+      OAUTH2_PROXY_COOKIE_SECRET: ${OAUTH2_PROXY_COOKIE_SECRET:?set OAUTH2_PROXY_COOKIE_SECRET}
+    secrets:
+      - proxy-cert
+      - proxy-key
+    configs:
+      - source: oidc-ca
+        target: /etc/ssl/certs/ca-certificates.crt
+
+configs:
+  oidc-ca:
+    file: ${OIDC_CA_BUNDLE:-/etc/ssl/certs/ca-certificates.crt}
+
+secrets:
+  proxy-cert:
+    file: ${PROXY_TLS_CERT:?set PROXY_TLS_CERT to the PEM certificate chain path}
+  proxy-key:
+    file: ${PROXY_TLS_KEY:?set PROXY_TLS_KEY to the PEM private key path}
